@@ -1,0 +1,165 @@
+// NIfTI-1 read / write helpers.
+//
+// Reading uses nifti-reader-js (handles .nii and gz-compressed .nii.gz, plus
+// every common datatype) and returns the voxel data as scaled Float32 along
+// with the raw header bytes. Writing clones those source header bytes verbatim
+// and patches only the few fields that change (dims collapsed to 3D, datatype
+// forced to FLOAT32, scaling reset), so the spatial geometry (srow / qform /
+// pixdim) is preserved byte-for-byte and the recomputed volume aligns exactly
+// with the inputs in NiiVue.
+
+import * as nifti from "nifti-reader-js";
+
+export interface NiftiVolume {
+  /** Voxel data as Float32 with scl_slope / scl_inter already applied. Layout
+   *  is NIfTI order (x fastest), echoes (the 4th dim) stacked: the value at
+   *  spatial voxel s of echo e is data[e * nxyz + s]. */
+  data: Float32Array;
+  /** [nx, ny, nz, nt]; nt is the echo count (1 for a 3D volume). */
+  dims: [number, number, number, number];
+  /** nx * ny * nz (voxels in one echo / 3D volume). */
+  nxyz: number;
+  /** First 348 header bytes of the decompressed source, kept so encodeSwi can
+   *  reuse the exact geometry. */
+  headerBytes: Uint8Array;
+  /** Source header endianness (NIfTI is virtually always little-endian). */
+  littleEndian: boolean;
+}
+
+/** Wrap an image ArrayBuffer in the typed array matching the NIfTI datatype. */
+function typedView(buf: ArrayBuffer, datatypeCode: number): ArrayLike<number> {
+  switch (datatypeCode) {
+    case 2: // DT_UINT8
+      return new Uint8Array(buf);
+    case 4: // DT_INT16
+      return new Int16Array(buf);
+    case 8: // DT_INT32
+      return new Int32Array(buf);
+    case 16: // DT_FLOAT32
+      return new Float32Array(buf);
+    case 64: // DT_FLOAT64
+      return new Float64Array(buf);
+    case 256: // DT_INT8
+      return new Int8Array(buf);
+    case 512: // DT_UINT16
+      return new Uint16Array(buf);
+    case 768: // DT_UINT32
+      return new Uint32Array(buf);
+    default:
+      throw new Error(`unsupported NIfTI datatype code ${datatypeCode}`);
+  }
+}
+
+/** Parse a NIfTI File into scaled Float32 voxel data + geometry. */
+export async function parseNifti(file: File): Promise<NiftiVolume> {
+  let buf = await file.arrayBuffer();
+  if (nifti.isCompressed(buf)) buf = nifti.decompress(buf);
+  if (!nifti.isNIFTI(buf)) {
+    throw new Error(`${file.name}: not a recognisable NIfTI file`);
+  }
+  const header = nifti.readHeader(buf);
+  if (!header.littleEndian) {
+    throw new Error(`${file.name}: big-endian NIfTI is not supported`);
+  }
+  const imgBuf = nifti.readImage(header, buf);
+  const view = typedView(imgBuf, header.datatypeCode);
+
+  // Apply scl_slope / scl_inter. A slope of 0 means "no scaling" per the spec.
+  const slope = header.scl_slope || 0;
+  const inter = header.scl_inter || 0;
+  const n = view.length;
+  const data = new Float32Array(n);
+  if (slope !== 0 && (slope !== 1 || inter !== 0)) {
+    for (let i = 0; i < n; i++) data[i] = view[i] * slope + inter;
+  } else {
+    for (let i = 0; i < n; i++) data[i] = view[i];
+  }
+
+  const d = header.dims;
+  const nx = d[1] || 1;
+  const ny = d[2] || 1;
+  const nz = d[3] || 1;
+  const nt = d[0] >= 4 ? d[4] || 1 : 1;
+  return {
+    data,
+    dims: [nx, ny, nz, nt],
+    nxyz: nx * ny * nz,
+    headerBytes: new Uint8Array(buf.slice(0, 348)),
+    littleEndian: header.littleEndian,
+  };
+}
+
+/**
+ * Encode a recomputed 3D Float32 volume as a single-file NIfTI-1 ArrayBuffer,
+ * reusing `geom`'s header so the result shares its grid/affine. Returns the
+ * bytes ready to wrap in a File for NiiVue.
+ */
+export function encodeNifti1(
+  geom: NiftiVolume,
+  data: Float32Array,
+  dims3: [number, number, number],
+): ArrayBuffer {
+  const [nx, ny, nz] = dims3;
+  const VOX_OFFSET = 352; // header (348) + 4 extension-flag bytes (all zero)
+  const ab = new ArrayBuffer(VOX_OFFSET + data.length * 4);
+  const bytes = new Uint8Array(ab);
+  // Clone the source header verbatim (preserves srow/qform/pixdim/xyzt_units).
+  bytes.set(geom.headerBytes.subarray(0, 348), 0);
+
+  const dv = new DataView(ab);
+  const LE = geom.littleEndian;
+  dv.setInt32(0, 348, LE); // sizeof_hdr
+  // dim[]: collapse to a single 3D volume.
+  dv.setInt16(40, 3, LE); // dim[0] = ndim
+  dv.setInt16(42, nx, LE); // dim[1]
+  dv.setInt16(44, ny, LE); // dim[2]
+  dv.setInt16(46, nz, LE); // dim[3]
+  dv.setInt16(48, 1, LE); // dim[4] (echoes collapsed)
+  dv.setInt16(50, 1, LE);
+  dv.setInt16(52, 1, LE);
+  dv.setInt16(54, 1, LE);
+  dv.setInt16(70, 16, LE); // datatype = DT_FLOAT32
+  dv.setInt16(72, 32, LE); // bitpix
+  dv.setFloat32(108, VOX_OFFSET, LE); // vox_offset
+  dv.setFloat32(112, 1, LE); // scl_slope (data already in physical units)
+  dv.setFloat32(116, 0, LE); // scl_inter
+
+  // cal_min / cal_max from the actual data range (NiiVue's initial window).
+  let mn = Infinity;
+  let mx = -Infinity;
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i];
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+  }
+  if (!Number.isFinite(mn)) {
+    mn = 0;
+    mx = 0;
+  }
+  dv.setFloat32(124, mx, LE); // cal_max
+  dv.setFloat32(128, mn, LE); // cal_min
+
+  // Single-file magic, regardless of what the source carried.
+  dv.setUint8(344, 0x6e); // 'n'
+  dv.setUint8(345, 0x2b); // '+'
+  dv.setUint8(346, 0x31); // '1'
+  dv.setUint8(347, 0x00);
+
+  // Image data. Browsers are little-endian, so a Float32Array view writes the
+  // bytes in the order the (little-endian) header advertises.
+  new Float32Array(ab, VOX_OFFSET, data.length).set(data);
+  return ab;
+}
+
+/** Convenience: wrap encodeNifti1 output in a File for NiiVue.loadVolumes. */
+export function makeNiftiFile(
+  geom: NiftiVolume,
+  data: Float32Array,
+  dims3: [number, number, number],
+  name: string,
+): File {
+  const ab = encodeNifti1(geom, data, dims3);
+  return new File([ab], name.endsWith(".nii") ? name : `${name}.nii`, {
+    type: "application/octet-stream",
+  });
+}
