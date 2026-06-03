@@ -10,7 +10,7 @@
     type OutputKind,
   } from "./ingest/classify";
   import { parseNifti, makeNiftiFile, type NiftiVolume } from "./ingest/nifti";
-  import { SwiPipeline, type SwiParams } from "./ingest/recompute";
+  import { SwiPipeline, type SwiParams } from "./processing/swi";
   import BrainView, { type PickedLocation } from "./ui/BrainView.svelte";
   import OutputList from "./ui/OutputList.svelte";
   import ParamPanel from "./ui/ParamPanel.svelte";

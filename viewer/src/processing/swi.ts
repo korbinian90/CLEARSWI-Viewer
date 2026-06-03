@@ -1,23 +1,40 @@
-// Client-side re-implementation of CLEAR-SWI's "later part": the steps that
-// turn a multi-echo combined magnitude + phase into an SWI and its mIP. This
-// is what the live tuning panel drives.
+// CLEAR-SWI "later part", in native TypeScript on Float32Arrays.
 //
-// Pipeline (all in JS, on Float32 voxel data):
-//   1. combine echoes (RSS / average / last / echo_n)          -> combined mag
-//   2. optionally softplus-scale the combined magnitude        -> scaled mag
-//   3. build a phase mask from the (filtered) phase + strength  -> mask
+// Architecture decision: all voxel math lives here as direct typed-array
+// operations, NOT delegated to niimath WASM. niimath operates file-in/file-out,
+// which would mean (de)serialising a NIfTI on every slider change; our pipeline
+// is almost entirely per-voxel elementwise math that is trivial and faster in
+// TS on the typed arrays NiiVue already hands us. The one spatial op (Gaussian
+// smoothing for the phase high-pass filter) runs once at load, not per slider
+// change, and is a separable 3-pass blur (see ./gaussian).
+//
+// Pipeline:
+//   1. combine echoes (RSS / average / last / echo_n)            -> combined mag
+//   2. optional softplus scaling                                  -> scaled mag
+//   3. high-pass filter the phase (homodyne, once)                -> filtered ph
+//      then build a phase mask from it + strength                 -> mask
 //   4. SWI = magnitude * mask
-//   5. mIP = minimum intensity projection over N slices
+//   5. mIP = minimum-intensity projection over N slices
 //
-// The two expensive, parameter-stable boundaries (echo-combined magnitude and
-// the combined phase) are cached by SwiPipeline; everything downstream
-// (softplus, mask, multiply, mIP) recomputes on every slider change.
+// SwiPipeline caches the two parameter-stable boundaries (echo-combined
+// magnitude and the high-pass-filtered phase); everything downstream recomputes
+// per change. The module works purely on voxel arrays + dims - it does not know
+// about NIfTI files; serialising a result for NiiVue is the caller's job.
 //
-// NB: the SNR/RSS combination and the tanh phase mask are implemented to match
-// CLEAR-SWI. The softplus and the non-tanh phase-scaling variants are
-// proof-of-concept approximations to be refined against the Julia reference.
+// NB: the RSS combination and the tanh phase mask follow CLEAR-SWI. The softplus
+// and the non-tanh phase-scaling variants are proof-of-concept approximations to
+// be refined against the Julia reference.
 
-import type { NiftiVolume } from "./nifti";
+import { gaussianBlur3D } from "./gaussian";
+
+/** A 3D/4D voxel volume in NIfTI order (x fastest; echoes as the 4th dim). */
+export interface Volume4D {
+  data: Float32Array;
+  /** [nx, ny, nz, nt]; nt is the echo count (1 for 3D). */
+  dims: [number, number, number, number];
+  /** nx * ny * nz. */
+  nxyz: number;
+}
 
 export type MagCombine = "SNR" | "average" | "last" | "echo";
 export type PhaseScalingType =
@@ -49,7 +66,7 @@ export interface SwiResult {
 
 /** Combine the echoes of a (possibly 4D) magnitude into one 3D volume. */
 export function combineEchoes(
-  mag: NiftiVolume,
+  mag: Volume4D,
   mode: MagCombine,
   echoIndex: number,
 ): Float32Array {
@@ -95,14 +112,45 @@ export function combineEchoes(
   return out;
 }
 
-/** A representative single-echo / combined phase from a (possibly 4D) phase
- *  volume. CLEAR-SWI works on a high-pass-filtered combined phase; for this
- *  proof of concept we take the last echo (highest phase contrast). */
-export function combinePhase(phase: NiftiVolume): Float32Array {
+// ---- phase high-pass filter ------------------------------------------------
+
+/** Last-echo (highest-contrast) phase of a possibly-4D phase volume. */
+function lastEchoPhase(phase: Volume4D): Float32Array {
   const { data, dims, nxyz } = phase;
-  const nt = dims[3];
-  const off = (nt - 1) * nxyz;
+  const off = (dims[3] - 1) * nxyz;
   return data.slice(off, off + nxyz);
+}
+
+/**
+ * Homodyne high-pass filter of a wrapped phase map: divide the unit-magnitude
+ * complex signal by its Gaussian-smoothed version and take the angle. This
+ * removes the smooth (low-spatial-frequency) background field while correctly
+ * handling phase wraps, leaving the local susceptibility phase the mask needs.
+ *   hp = angle( e^{iφ} / smooth(e^{iφ}) )
+ */
+export function highpassPhase(
+  phase: Float32Array,
+  dims: [number, number, number],
+  sigma: number,
+): Float32Array {
+  const n = phase.length;
+  const re = new Float32Array(n);
+  const im = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    re[i] = Math.cos(phase[i]);
+    im[i] = Math.sin(phase[i]);
+  }
+  const sre = gaussianBlur3D(re, dims, sigma);
+  const sim = gaussianBlur3D(im, dims, sigma);
+  const hp = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    // angle(c / s) = atan2( Im(c·conj(s)), Re(c·conj(s)) )
+    hp[i] = Math.atan2(
+      im[i] * sre[i] - re[i] * sim[i],
+      re[i] * sre[i] + im[i] * sim[i],
+    );
+  }
+  return hp;
 }
 
 // ---- magnitude scaling -----------------------------------------------------
@@ -162,6 +210,10 @@ function medianPositive(phase: Float32Array): number {
   return pos[pos.length >> 1];
 }
 
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
 /**
  * Build the phase mask. The tanh form follows CLEAR-SWI:
  *   m    = median(positive phase) * 10 / strength
@@ -204,10 +256,6 @@ export function phaseMask(
   return out;
 }
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
 // ---- compose ---------------------------------------------------------------
 
 function multiply(a: Float32Array, b: Float32Array): Float32Array {
@@ -244,17 +292,20 @@ export function minIP(
 
 /**
  * Caches the two parameter-stable boundaries (echo-combined magnitude and the
- * combined phase) so a slider drag only re-runs the cheap downstream steps.
+ * high-pass-filtered phase) so a slider drag only re-runs the cheap downstream
+ * steps. Operates purely on voxel arrays - no NIfTI knowledge.
  */
 export class SwiPipeline {
   readonly dims: [number, number, number];
   readonly nt: number;
-  private readonly mag: NiftiVolume;
-  private readonly phase: NiftiVolume;
+  private readonly mag: Volume4D;
+  private readonly phase: Volume4D;
+  private readonly hpSigma: number;
   private magCache: { key: string; data: Float32Array } | null = null;
   private phaseCache: Float32Array | null = null;
 
-  constructor(mag: NiftiVolume, phase: NiftiVolume) {
+  /** @param hpSigma Gaussian σ (voxels) for the phase high-pass filter. */
+  constructor(mag: Volume4D, phase: Volume4D, hpSigma = 5) {
     if (
       mag.dims[0] !== phase.dims[0] ||
       mag.dims[1] !== phase.dims[1] ||
@@ -266,6 +317,7 @@ export class SwiPipeline {
     }
     this.mag = mag;
     this.phase = phase;
+    this.hpSigma = hpSigma;
     this.dims = [mag.dims[0], mag.dims[1], mag.dims[2]];
     this.nt = mag.dims[3];
   }
@@ -278,8 +330,15 @@ export class SwiPipeline {
     return data;
   }
 
-  private combinedPhase(): Float32Array {
-    if (!this.phaseCache) this.phaseCache = combinePhase(this.phase);
+  /** High-pass-filtered phase (computed once, then cached). */
+  private filteredPhase(): Float32Array {
+    if (!this.phaseCache) {
+      this.phaseCache = highpassPhase(
+        lastEchoPhase(this.phase),
+        this.dims,
+        this.hpSigma,
+      );
+    }
     return this.phaseCache;
   }
 
@@ -287,7 +346,7 @@ export class SwiPipeline {
   compute(p: SwiParams): SwiResult {
     let mag = this.combinedMag(p);
     if (p.softplus) mag = softplusScale(mag);
-    const mask = phaseMask(this.combinedPhase(), p.phaseStrength, p.phaseType);
+    const mask = phaseMask(this.filteredPhase(), p.phaseStrength, p.phaseType);
     const swi = multiply(mag, mask);
     const mip = minIP(swi, this.dims, p.mipSlices);
     return { swi, mip, dims: this.dims };

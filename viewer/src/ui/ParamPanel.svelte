@@ -6,7 +6,7 @@
     SwiParams,
     MagCombine,
     PhaseScalingType,
-  } from "../ingest/recompute";
+  } from "../processing/swi";
 
   let {
     enabled,
