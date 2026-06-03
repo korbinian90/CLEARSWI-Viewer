@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.svelte-kit/
+*.tsbuildinfo
+
+# Local NIfTI fixtures dropped in for browser-side verification.
+# Never commit study data.
+public/test-data/

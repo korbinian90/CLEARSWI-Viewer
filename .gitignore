@@ -1,0 +1,14 @@
+# Node / Vite
+node_modules/
+viewer/dist/
+.svelte-kit/
+*.tsbuildinfo
+
+# Generic build output
+dist/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
