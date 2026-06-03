@@ -1,0 +1,539 @@
+<script lang="ts">
+  // CLEAR-SWI viewer shell. Folder pick -> classify NIfTI outputs -> display a
+  // selected output in NiiVue. When a multi-echo combined magnitude + phase are
+  // present, the right panel drives a live client-side SWI recomputation.
+  import {
+    classify,
+    OUTPUT_CATALOG,
+    OUTPUT_GROUPS,
+    type ClassifiedOutput,
+    type OutputKind,
+  } from "./ingest/classify";
+  import { parseNifti, makeNiftiFile, type NiftiVolume } from "./ingest/nifti";
+  import { SwiPipeline, type SwiParams } from "./ingest/recompute";
+  import BrainView, { type PickedLocation } from "./ui/BrainView.svelte";
+  import OutputList from "./ui/OutputList.svelte";
+  import ParamPanel from "./ui/ParamPanel.svelte";
+  import RoiStats, { type Roi } from "./ui/RoiStats.svelte";
+  import VersionBadge from "./ui/VersionBadge.svelte";
+
+  // ---- ingestion state -----------------------------------------------------
+  let folderName = $state<string | null>(null);
+  let outputs = $state<ClassifiedOutput[]>([]);
+  let error = $state<string | null>(null);
+  let loading = $state(false);
+
+  // First file per matched catalogue id; NIfTI files matching no kind.
+  const presentMap = $derived.by(() => {
+    const m = new Map<string, ClassifiedOutput>();
+    for (const o of outputs) {
+      if (o.kind && !m.has(o.kind.id)) m.set(o.kind.id, o);
+    }
+    return m;
+  });
+  const presentIds = $derived(new Set(presentMap.keys()));
+  const unmatched = $derived(outputs.filter((o) => !o.kind));
+
+  // ---- display state -------------------------------------------------------
+  let selectedKey = $state<string | null>(null);
+  let availableColormaps = $state<string[]>([]);
+  let colormapOverride = $state(""); // "" = use the output's default
+  let smooth = $state(false);
+  let location = $state<PickedLocation | null>(null);
+
+  let roi = $state<Roi>({
+    enabled: false,
+    x0: 0,
+    x1: 0,
+    y0: 0,
+    y1: 0,
+    z0: 0,
+    z1: 0,
+  });
+
+  // What BrainView renders, plus the parsed 3D data behind it (for ROI stats).
+  let activeFile = $state<File | null>(null);
+  let activeName = $state("");
+  let activeDefaultColormap = $state("gray");
+  let activeData = $state<Float32Array | null>(null);
+  let activeDims = $state<[number, number, number] | null>(null);
+
+  const effectiveColormap = $derived(colormapOverride || activeDefaultColormap);
+
+  // ---- recomputation state -------------------------------------------------
+  let params = $state<SwiParams>({
+    magCombine: "SNR",
+    echoIndex: 0,
+    softplus: false,
+    phaseStrength: 4,
+    phaseType: "tanh",
+    mipSlices: 7,
+  });
+  let viewRecomputed = $state(false);
+  let showMip = $state(false);
+  let computing = $state(false);
+
+  let pipeline = $state<SwiPipeline | null>(null);
+  let magVolume = $state<NiftiVolume | null>(null);
+  let recomputed = $state<{
+    swi: Float32Array;
+    mip: Float32Array;
+    dims: [number, number, number];
+    swiFile: File;
+    mipFile: File;
+  } | null>(null);
+
+  const magInputItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "magnitude") return o;
+    }
+    return null;
+  });
+  const phaseInputItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "phase") return o;
+    }
+    return null;
+  });
+  const recomputeEnabled = $derived(pipeline !== null);
+
+  // Parsed-volume cache keyed by file name (dedupes ROI + pipeline parses).
+  const parsedCache = new Map<string, NiftiVolume>();
+  async function getParsed(file: File): Promise<NiftiVolume> {
+    const hit = parsedCache.get(file.name);
+    if (hit) return hit;
+    const v = await parseNifti(file);
+    parsedCache.set(file.name, v);
+    return v;
+  }
+
+  function defaultSelection(): string | null {
+    if (presentMap.has("clearswi")) return "clearswi";
+    const firstKind = presentMap.keys().next().value;
+    if (firstKind) return firstKind;
+    if (unmatched.length > 0) return `other:${unmatched[0].stem}`;
+    return null;
+  }
+
+  function resolveSelected(
+    key: string | null,
+  ): { file: File; name: string; kind: OutputKind | null } | null {
+    if (!key) return null;
+    if (key.startsWith("other:")) {
+      const stem = key.slice(6);
+      const item = unmatched.find((u) => u.stem === stem);
+      return item ? { file: item.file, name: stem, kind: null } : null;
+    }
+    const item = presentMap.get(key);
+    return item ? { file: item.file, name: item.stem, kind: item.kind } : null;
+  }
+
+  async function onPick(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    if (files.length === 0) return;
+
+    folderName = files[0].webkitRelativePath.split("/")[0] ?? "(root)";
+    // Reset everything.
+    outputs = [];
+    selectedKey = null;
+    activeFile = null;
+    activeData = null;
+    activeDims = null;
+    pipeline = null;
+    magVolume = null;
+    recomputed = null;
+    viewRecomputed = false;
+    location = null;
+    roi = { enabled: false, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
+    parsedCache.clear();
+    error = null;
+    loading = true;
+
+    try {
+      const classified = classify(files);
+      if (classified.length === 0) {
+        throw new Error("No NIfTI (.nii / .nii.gz) files found in the folder.");
+      }
+      outputs = classified;
+      selectedKey = defaultSelection();
+    } catch (e: unknown) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      loading = false;
+    }
+  }
+
+  // Reset the colormap override to "(auto)" whenever the picked output changes.
+  $effect(() => {
+    selectedKey;
+    colormapOverride = "";
+  });
+
+  // Build the recompute pipeline when both inputs are present.
+  $effect(() => {
+    const magItem = magInputItem;
+    const phaseItem = phaseInputItem;
+    if (!magItem || !phaseItem) {
+      pipeline = null;
+      magVolume = null;
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const [mag, phase] = await Promise.all([
+          getParsed(magItem.file),
+          getParsed(phaseItem.file),
+        ]);
+        if (cancelled) return;
+        magVolume = mag;
+        pipeline = new SwiPipeline(mag, phase);
+      } catch (e: unknown) {
+        if (!cancelled) {
+          error = `Recompute setup failed: ${e instanceof Error ? e.message : String(e)}`;
+          pipeline = null;
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // Re-run the recomputation (debounced) on parameter / input change.
+  $effect(() => {
+    const pl = pipeline;
+    if (!viewRecomputed || !pl || !magVolume) return;
+    // Track every parameter so a change retriggers the effect.
+    const p: SwiParams = {
+      magCombine: params.magCombine,
+      echoIndex: params.echoIndex,
+      softplus: params.softplus,
+      phaseStrength: params.phaseStrength,
+      phaseType: params.phaseType,
+      mipSlices: params.mipSlices,
+    };
+    const geom = magVolume;
+    computing = true;
+    const handle = setTimeout(() => {
+      try {
+        const res = pl.compute(p);
+        const swiFile = makeNiftiFile(
+          geom,
+          res.swi,
+          res.dims,
+          "recomputed_CLEAR-SWI.nii",
+        );
+        const mipFile = makeNiftiFile(
+          geom,
+          res.mip,
+          res.dims,
+          "recomputed_CLEAR-SWI_mIP.nii",
+        );
+        recomputed = { swi: res.swi, mip: res.mip, dims: res.dims, swiFile, mipFile };
+      } catch (e: unknown) {
+        error = `Recompute failed: ${e instanceof Error ? e.message : String(e)}`;
+      } finally {
+        computing = false;
+      }
+    }, 120);
+    return () => clearTimeout(handle);
+  });
+
+  // Resolve the active display volume (recomputed result or a loaded output)
+  // and the 3D data behind it for ROI stats.
+  $effect(() => {
+    if (viewRecomputed && recomputed) {
+      activeFile = showMip ? recomputed.mipFile : recomputed.swiFile;
+      activeName = showMip ? "recomputed CLEAR-SWI mIP" : "recomputed CLEAR-SWI";
+      activeDefaultColormap = "gray";
+      activeData = showMip ? recomputed.mip : recomputed.swi;
+      activeDims = recomputed.dims;
+      return;
+    }
+    const sel = resolveSelected(selectedKey);
+    if (!sel) {
+      activeFile = null;
+      activeData = null;
+      activeDims = null;
+      return;
+    }
+    activeFile = sel.file;
+    activeName = sel.name;
+    activeDefaultColormap = sel.kind?.defaultColormap ?? "gray";
+
+    // Parse (cached) for ROI stats — take the first echo if 4D.
+    let cancelled = false;
+    activeData = null;
+    activeDims = null;
+    getParsed(sel.file)
+      .then((v) => {
+        if (cancelled) return;
+        const nxyz = v.nxyz;
+        activeData =
+          v.data.length > nxyz ? v.data.subarray(0, nxyz) : v.data;
+        activeDims = [v.dims[0], v.dims[1], v.dims[2]];
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          error = `Failed to read ${sel.name}: ${e instanceof Error ? e.message : String(e)}`;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+</script>
+
+<VersionBadge />
+
+<div class="app">
+  <header>
+    <h1>CLEAR-SWI Viewer</h1>
+    <p class="tagline">
+      Load a folder of CLEAR-SWI ICE outputs. Everything runs locally in the
+      browser — no upload, no network.
+    </p>
+  </header>
+
+  <div class="workspace">
+    <!-- LEFT: picker + outputs ------------------------------------------- -->
+    <aside class="left">
+      <section class="dropzone">
+        <label>
+          <input type="file" webkitdirectory multiple onchange={onPick} />
+          <span>Choose a folder…</span>
+        </label>
+        {#if folderName}
+          <p class="folder">📁 <code>{folderName}</code></p>
+        {/if}
+        {#if loading}<p class="info">Loading…</p>{/if}
+        {#if error}<p class="err">⚠ {error}</p>{/if}
+      </section>
+
+      {#if outputs.length > 0}
+        <p class="count">
+          {presentMap.size + unmatched.length} NIfTI volume{presentMap.size +
+            unmatched.length ===
+          1
+            ? ""
+            : "s"} detected
+        </p>
+        <OutputList
+          catalog={OUTPUT_CATALOG}
+          groups={OUTPUT_GROUPS}
+          {presentIds}
+          {unmatched}
+          bind:selectedKey
+        />
+      {/if}
+    </aside>
+
+    <!-- CENTER: viewer --------------------------------------------------- -->
+    <main class="center">
+      <div class="view-toolbar">
+        <span class="name" title={activeName}>{activeName || "—"}</span>
+        <label class="cmap">
+          Colormap
+          <select bind:value={colormapOverride} disabled={!activeFile}>
+            <option value="">(auto: {activeDefaultColormap})</option>
+            {#each availableColormaps as cm}
+              <option value={cm}>{cm}</option>
+            {/each}
+          </select>
+        </label>
+        <button
+          type="button"
+          class="toggle-btn"
+          class:active={smooth}
+          aria-pressed={smooth}
+          onclick={() => (smooth = !smooth)}
+          title="Trilinear interpolation (off = crisp per-voxel blocks)"
+        >
+          SMOOTH
+        </button>
+      </div>
+      <div class="canvas-wrap">
+        <BrainView
+          volume={activeFile}
+          volumeName={activeName}
+          colormap={effectiveColormap}
+          {smooth}
+          onColormaps={(names) => (availableColormaps = [...names].sort())}
+          onLocation={(loc) => (location = loc)}
+        />
+      </div>
+    </main>
+
+    <!-- RIGHT: parameter tuning ------------------------------------------ -->
+    <aside class="right">
+      <ParamPanel
+        enabled={recomputeEnabled}
+        nt={pipeline?.nt ?? 0}
+        magLabel={magInputItem?.kind?.label ?? null}
+        phaseLabel={phaseInputItem?.kind?.label ?? null}
+        {computing}
+        bind:params
+        bind:viewRecomputed
+        bind:showMip
+      />
+    </aside>
+  </div>
+
+  <!-- BOTTOM: ROI stats ---------------------------------------------------- -->
+  <section class="roibar">
+    <RoiStats dims={activeDims} data={activeData} {location} bind:roi />
+  </section>
+</div>
+
+<style>
+  :global(body) {
+    margin: 0;
+    background: #111;
+    color: #eee;
+    font-family: system-ui, sans-serif;
+  }
+  .app {
+    max-width: 1500px;
+    margin: 0 auto;
+    padding: 1.25rem;
+  }
+  header h1 {
+    margin: 0 0 0.25rem;
+  }
+  .tagline {
+    color: #888;
+    margin: 0 0 1rem;
+  }
+
+  .workspace {
+    display: grid;
+    grid-template-columns: 290px 1fr 310px;
+    gap: 1rem;
+    align-items: start;
+  }
+  @media (max-width: 1100px) {
+    .workspace {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  aside.left,
+  aside.right {
+    background: #1a1a1a;
+    border-radius: 8px;
+    padding: 0.85rem;
+  }
+
+  .dropzone {
+    border: 1px dashed #444;
+    border-radius: 8px;
+    padding: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+  .dropzone input {
+    display: block;
+    margin-bottom: 0.4rem;
+    max-width: 100%;
+  }
+  .folder {
+    margin: 0.25rem 0;
+    color: #ccc;
+    word-break: break-all;
+  }
+  .info {
+    color: #6bd;
+    margin: 0.25rem 0;
+  }
+  .err {
+    color: #f77;
+    margin: 0.25rem 0;
+  }
+  .count {
+    color: #999;
+    font-size: 0.78rem;
+    margin: 0 0 0.6rem;
+  }
+
+  .center {
+    background: #1a1a1a;
+    border-radius: 8px;
+    padding: 0.6rem;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .view-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .view-toolbar .name {
+    font-weight: 600;
+    color: #fff;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .cmap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: #aaa;
+    font-size: 0.82rem;
+  }
+  .cmap select {
+    background: #222;
+    color: #eee;
+    border: 1px solid #333;
+    border-radius: 4px;
+    padding: 0.2rem 0.4rem;
+    font: inherit;
+    max-width: 11rem;
+  }
+  .cmap select:disabled {
+    opacity: 0.5;
+  }
+  .toggle-btn {
+    background: #222;
+    color: #bbb;
+    border: 1px solid #333;
+    padding: 0.25rem 0.6rem;
+    border-radius: 4px;
+    font: inherit;
+    cursor: pointer;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 0.72rem;
+  }
+  .toggle-btn:hover {
+    color: #fff;
+    border-color: #555;
+  }
+  .toggle-btn.active {
+    background: #335;
+    color: #fff;
+    border-color: #5a86c2;
+  }
+  .canvas-wrap {
+    height: 560px;
+    position: relative;
+  }
+  @media (max-width: 1100px) {
+    .canvas-wrap {
+      height: 440px;
+    }
+  }
+
+  .roibar {
+    background: #1a1a1a;
+    border-radius: 8px;
+    padding: 0.7rem 0.85rem;
+    margin-top: 1rem;
+  }
+</style>
