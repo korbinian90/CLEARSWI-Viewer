@@ -1,0 +1,222 @@
+<script lang="ts">
+  // Right-panel live tuning of the CLEAR-SWI recomputation. Active only when a
+  // multi-echo combined magnitude AND a phase volume are loaded. Mutating any
+  // control updates the bound `params`; App re-runs the pipeline reactively.
+  import type {
+    SwiParams,
+    MagCombine,
+    PhaseScalingType,
+  } from "../ingest/recompute";
+
+  let {
+    enabled,
+    nt,
+    magLabel,
+    phaseLabel,
+    computing = false,
+    params = $bindable(),
+    viewRecomputed = $bindable(false),
+    showMip = $bindable(false),
+  }: {
+    /** True when both a magnitude and a phase input are available. */
+    enabled: boolean;
+    /** Echo count of the magnitude input (for the echo dropdown). */
+    nt: number;
+    magLabel: string | null;
+    phaseLabel: string | null;
+    computing?: boolean;
+    params: SwiParams;
+    viewRecomputed: boolean;
+    showMip: boolean;
+  } = $props();
+
+  const MAG_COMBINE: { value: MagCombine; label: string }[] = [
+    { value: "SNR", label: "SNR (RSS)" },
+    { value: "average", label: "Average" },
+    { value: "last", label: "Last echo" },
+    { value: "echo", label: "Specific echo" },
+  ];
+
+  const PHASE_TYPES: { value: PhaseScalingType; label: string }[] = [
+    { value: "tanh", label: "tanh" },
+    { value: "negativetanh", label: "negative tanh" },
+    { value: "positive", label: "positive" },
+    { value: "negative", label: "negative" },
+    { value: "triangular", label: "triangular" },
+  ];
+</script>
+
+<div class="param-panel" class:disabled={!enabled}>
+  <div class="head">
+    <h2>Recompute SWI</h2>
+    {#if computing}<span class="busy">computing…</span>{/if}
+  </div>
+
+  {#if !enabled}
+    <p class="hint">
+      Load a multi-echo combined magnitude (<code>_Aspire_M</code> /
+      <code>_Vrc_M</code>) and a combined phase (<code>_Aspire_P</code> /
+      <code>_Vrc_P</code>) to enable live recomputation.
+    </p>
+  {:else}
+    <p class="inputs">
+      mag: <code>{magLabel}</code> ({nt} echo{nt === 1 ? "" : "es"}) · phase:
+      <code>{phaseLabel}</code>
+    </p>
+
+    <label class="view-toggle">
+      <input type="checkbox" bind:checked={viewRecomputed} />
+      View recomputed result
+    </label>
+
+    <fieldset disabled={!viewRecomputed}>
+      <legend>Magnitude</legend>
+      <label class="ctl">
+        Combine
+        <select bind:value={params.magCombine}>
+          {#each MAG_COMBINE as o}
+            <option value={o.value}>{o.label}</option>
+          {/each}
+        </select>
+      </label>
+      {#if params.magCombine === "echo"}
+        <label class="ctl">
+          Echo #
+          <select bind:value={params.echoIndex}>
+            {#each Array.from({ length: nt }, (_, i) => i) as i}
+              <option value={i}>{i + 1}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+      <label class="ctl checkbox">
+        <input type="checkbox" bind:checked={params.softplus} />
+        softplus scaling
+      </label>
+    </fieldset>
+
+    <fieldset disabled={!viewRecomputed}>
+      <legend>Phase</legend>
+      <label class="ctl slider">
+        Strength
+        <input
+          type="range"
+          min="1"
+          max="10"
+          step="0.1"
+          bind:value={params.phaseStrength}
+        />
+        <span class="value">{params.phaseStrength.toFixed(1)}</span>
+      </label>
+      <label class="ctl">
+        Scaling type
+        <select bind:value={params.phaseType}>
+          {#each PHASE_TYPES as o}
+            <option value={o.value}>{o.label}</option>
+          {/each}
+        </select>
+      </label>
+    </fieldset>
+
+    <fieldset disabled={!viewRecomputed}>
+      <legend>Projection</legend>
+      <label class="ctl checkbox">
+        <input type="checkbox" bind:checked={showMip} />
+        show mIP
+      </label>
+      <label class="ctl slider">
+        mIP slices
+        <input type="range" min="1" max="20" step="1" bind:value={params.mipSlices} />
+        <span class="value">{params.mipSlices}</span>
+      </label>
+    </fieldset>
+  {/if}
+</div>
+
+<style>
+  .param-panel {
+    font-size: 0.85rem;
+    color: #ddd;
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+  h2 {
+    margin: 0 0 0.5rem;
+    font-size: 1rem;
+  }
+  .busy {
+    font-size: 0.72rem;
+    color: #e0b341;
+  }
+  .hint {
+    color: #888;
+    line-height: 1.5;
+  }
+  .inputs {
+    color: #999;
+    margin: 0 0 0.6rem;
+    font-size: 0.78rem;
+  }
+  code {
+    background: #202024;
+    border: 1px solid #2c2c33;
+    border-radius: 3px;
+    padding: 0 0.25rem;
+    font-size: 0.92em;
+  }
+  .view-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.6rem;
+    color: #fff;
+    font-weight: 600;
+  }
+  fieldset {
+    border: 1px solid #2c2c33;
+    border-radius: 6px;
+    margin: 0 0 0.7rem;
+    padding: 0.5rem 0.7rem 0.7rem;
+  }
+  fieldset:disabled {
+    opacity: 0.45;
+  }
+  legend {
+    color: #8ab4f8;
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 0 0.3rem;
+  }
+  .ctl {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.4rem 0;
+    color: #bbb;
+  }
+  .ctl.checkbox {
+    gap: 0.4rem;
+  }
+  .ctl.slider input[type="range"] {
+    flex: 1;
+  }
+  select {
+    background: #202024;
+    color: #eee;
+    border: 1px solid #2c2c33;
+    border-radius: 4px;
+    padding: 0.2rem 0.4rem;
+    font: inherit;
+    flex: 1;
+  }
+  .value {
+    font-variant-numeric: tabular-nums;
+    color: #ccc;
+    min-width: 2.2rem;
+    text-align: right;
+  }
+</style>
