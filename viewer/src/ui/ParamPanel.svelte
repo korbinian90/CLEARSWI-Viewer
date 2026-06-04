@@ -10,6 +10,7 @@
 
   let {
     enabled,
+    preparing = false,
     nt,
     magLabel,
     phaseLabel,
@@ -20,6 +21,8 @@
   }: {
     /** True when both a magnitude and a phase input are available. */
     enabled: boolean;
+    /** True while the deferred 4D parse / pipeline build is running. */
+    preparing?: boolean;
     /** Echo count of the magnitude input (for the echo dropdown). */
     nt: number;
     magLabel: string | null;
@@ -29,6 +32,9 @@
     viewRecomputed: boolean;
     showMip: boolean;
   } = $props();
+
+  // Parameter controls are live only once the pipeline is ready.
+  const controlsDisabled = $derived(!viewRecomputed || preparing);
 
   const MAG_COMBINE: { value: MagCombine; label: string }[] = [
     { value: "SNR", label: "SNR (RSS)" },
@@ -49,7 +55,8 @@
 <div class="param-panel" class:disabled={!enabled}>
   <div class="head">
     <h2>Recompute SWI</h2>
-    {#if computing}<span class="busy">computing…</span>{/if}
+    {#if preparing}<span class="busy">preparing inputs…</span>
+    {:else if computing}<span class="busy">computing…</span>{/if}
   </div>
 
   {#if !enabled}
@@ -69,7 +76,7 @@
       View recomputed result
     </label>
 
-    <fieldset disabled={!viewRecomputed}>
+    <fieldset disabled={controlsDisabled}>
       <legend>Magnitude</legend>
       <label class="ctl">
         Combine
@@ -95,7 +102,7 @@
       </label>
     </fieldset>
 
-    <fieldset disabled={!viewRecomputed}>
+    <fieldset disabled={controlsDisabled}>
       <legend>Phase</legend>
       <label class="ctl slider">
         Strength
@@ -118,7 +125,7 @@
       </label>
     </fieldset>
 
-    <fieldset disabled={!viewRecomputed}>
+    <fieldset disabled={controlsDisabled}>
       <legend>Projection</legend>
       <label class="ctl checkbox">
         <input type="checkbox" bind:checked={showMip} />

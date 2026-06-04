@@ -95,7 +95,14 @@
     }
     return null;
   });
-  const recomputeEnabled = $derived(pipeline !== null);
+  // Recompute is *available* (panel active) as soon as a magnitude + phase
+  // input are classified - this needs no parsing. The heavy 4D parse + pipeline
+  // build is deferred until the user first turns on "View recomputed result".
+  const recomputeAvailable = $derived(
+    magInputItem !== null && phaseInputItem !== null,
+  );
+  // True while the deferred 4D parse / pipeline build is running.
+  let preparing = $state(false);
 
   // Parsed-volume cache keyed by file name (dedupes ROI + pipeline parses).
   const parsedCache = new Map<string, NiftiVolume>();
@@ -170,16 +177,17 @@
     colormapOverride = "";
   });
 
-  // Build the recompute pipeline when both inputs are present.
+  // Build the recompute pipeline lazily: only parse the (large) 4D magnitude +
+  // phase once the user actually turns on "View recomputed result". This keeps
+  // the initial folder load fast - the eager parse used to block first display
+  // for several seconds.
   $effect(() => {
+    if (!viewRecomputed || pipeline) return;
     const magItem = magInputItem;
     const phaseItem = phaseInputItem;
-    if (!magItem || !phaseItem) {
-      pipeline = null;
-      magVolume = null;
-      return;
-    }
+    if (!magItem || !phaseItem) return;
     let cancelled = false;
+    preparing = true;
     (async () => {
       try {
         const [mag, phase] = await Promise.all([
@@ -194,6 +202,8 @@
           error = `Recompute setup failed: ${e instanceof Error ? e.message : String(e)}`;
           pipeline = null;
         }
+      } finally {
+        if (!cancelled) preparing = false;
       }
     })();
     return () => {
@@ -369,7 +379,8 @@
     <!-- RIGHT: parameter tuning ------------------------------------------ -->
     <aside class="right">
       <ParamPanel
-        enabled={recomputeEnabled}
+        enabled={recomputeAvailable}
+        {preparing}
         nt={pipeline?.nt ?? 0}
         magLabel={magInputItem?.kind?.label ?? null}
         phaseLabel={phaseInputItem?.kind?.label ?? null}
