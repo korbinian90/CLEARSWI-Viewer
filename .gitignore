@@ -12,3 +12,6 @@ dist/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local test data (never commit)
+testdata/

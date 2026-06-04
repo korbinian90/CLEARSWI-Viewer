@@ -29,9 +29,15 @@ export interface OutputKind {
    *  user can always override via the colormap dropdown. */
   defaultColormap: string;
   /** Filename postfix patterns (already normalized: lowercased, `-` -> `_`).
+   *  Matched as substrings, so they catch the ICE DICOM-export convention where
+   *  the postfix trails a long protocol prefix (e.g. `<subj>_<seq>_CLEAR-SWI`).
    *  First catalogue entry whose pattern is found in the (normalized) filename
    *  stem wins, so more specific entries must precede their prefixes. */
   patterns: string[];
+  /** Exact (whole normalized stem) matches, for CLEAR-SWI.jl's bare output
+   *  names (`swi`, `aspire`, `globalscaling`, …) where a loose substring match
+   *  would collide (every name contains `swi`). Checked before `patterns`. */
+  exact?: string[];
   /** Shown as a greyed hint when this output is absent from the folder, so the
    *  user understands which acquisition it needs. */
   requirement?: string;
@@ -51,6 +57,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "mip",
     defaultColormap: "gray",
     patterns: ["_clear_swi_mip"],
+    exact: ["mip", "clearswi_mip"],
     requirement: "Needs 3D / ≥8 slices",
   },
   {
@@ -68,6 +75,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "mask",
     defaultColormap: "gray",
     patterns: ["_clear_swi_phasemask"],
+    exact: ["clear_swi_phase", "clearswi_phase", "phasemask", "phase_mask"],
   },
   {
     id: "clearswi",
@@ -76,6 +84,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "swi",
     defaultColormap: "gray",
     patterns: ["_clear_swi"],
+    exact: ["swi", "clearswi"],
   },
   {
     id: "echo_combined",
@@ -93,6 +102,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "magnitude",
     defaultColormap: "gray",
     patterns: ["_sensitivity_corrected_mag"],
+    exact: ["corrected_magnitude", "corrected_mag", "sensitivity_corrected"],
   },
 
   // ---- Coil combination (ASPIRE / VRC / storedPO) ------------------------
@@ -103,6 +113,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "magnitude",
     defaultColormap: "gray",
     patterns: ["_aspire_m", "_vrc_m", "_storedpo_m"],
+    exact: ["globalscaling", "global_scaling", "combined_mag", "combined_magnitude"],
     recomputeInput: "magnitude",
   },
   {
@@ -112,6 +123,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "phase",
     defaultColormap: "hsv",
     patterns: ["_aspire_p", "_vrc_p", "_storedpo_p"],
+    exact: ["aspire", "vrc", "combined_phase", "combinedphase"],
     recomputeInput: "phase",
   },
   {
@@ -225,10 +237,13 @@ function isNifti(name: string): boolean {
   return lower.endsWith(".nii") || lower.endsWith(".nii.gz");
 }
 
-/** Match a single filename stem to a catalogue kind (first specific match). */
+/** Match a single filename stem to a catalogue kind (first specific match).
+ *  Exact whole-stem names (CLEAR-SWI.jl outputs) are tried before the substring
+ *  postfix patterns (ICE DICOM-export outputs). */
 export function matchKind(stem: string): OutputKind | null {
   const norm = normalize(stem);
   for (const kind of OUTPUT_CATALOG) {
+    if (kind.exact?.includes(norm)) return kind;
     if (kind.patterns.some((p) => norm.includes(p))) return kind;
   }
   return null;
