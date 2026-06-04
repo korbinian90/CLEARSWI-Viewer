@@ -9,10 +9,12 @@
     type ClassifiedOutput,
     type OutputKind,
   } from "./ingest/classify";
-  import { parseNifti, type NiftiVolume } from "./ingest/nifti";
   import { type SwiParams } from "./processing/swi";
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
-  import BrainView, { type PickedLocation } from "./ui/BrainView.svelte";
+  import BrainView, {
+    type PickedLocation,
+    type VolumeData,
+  } from "./ui/BrainView.svelte";
   import OutputList from "./ui/OutputList.svelte";
   import ParamPanel from "./ui/ParamPanel.svelte";
   import RoiStats, { type Roi } from "./ui/RoiStats.svelte";
@@ -56,8 +58,9 @@
   let activeFile = $state<File | null>(null);
   let activeName = $state("");
   let activeDefaultColormap = $state("gray");
-  let activeData = $state<Float32Array | null>(null);
-  let activeDims = $state<[number, number, number] | null>(null);
+  // Voxels of the displayed volume, reported by BrainView (read back from
+  // NiiVue's own parse) for ROI stats - we never re-parse the file ourselves.
+  let activeVolume = $state<VolumeData | null>(null);
 
   const effectiveColormap = $derived(colormapOverride || activeDefaultColormap);
 
@@ -74,12 +77,7 @@
   let showMip = $state(false);
   let computing = $state(false);
 
-  let recomputed = $state<{
-    file: File;
-    data: Float32Array;
-    dims: [number, number, number];
-    showMip: boolean;
-  } | null>(null);
+  let recomputed = $state<{ file: File; showMip: boolean } | null>(null);
 
   // The recompute pipeline runs in a Web Worker (recompute.worker.ts) so the
   // ~2s compute never blocks the UI. The worker reference is a plain (non-$state)
@@ -113,8 +111,6 @@
           [m.niftiBuffer],
           m.showMip ? "recomputed_CLEAR-SWI_mIP.nii" : "recomputed_CLEAR-SWI.nii",
         ),
-        data: m.roi as Float32Array,
-        dims: m.dims as [number, number, number],
         showMip: m.showMip,
       };
       computing = false;
@@ -145,16 +141,6 @@
   );
   // True while the deferred 4D parse / pipeline build is running.
   let preparing = $state(false);
-
-  // Parsed-volume cache keyed by file name (dedupes ROI + pipeline parses).
-  const parsedCache = new Map<string, NiftiVolume>();
-  async function getParsed(file: File): Promise<NiftiVolume> {
-    const hit = parsedCache.get(file.name);
-    if (hit) return hit;
-    const v = await parseNifti(file);
-    parsedCache.set(file.name, v);
-    return v;
-  }
 
   function defaultSelection(): string | null {
     if (presentMap.has("clearswi")) return "clearswi";
@@ -187,8 +173,7 @@
     outputs = [];
     selectedKey = null;
     activeFile = null;
-    activeData = null;
-    activeDims = null;
+    activeVolume = null;
     teardownWorker();
     preparing = false;
     computing = false;
@@ -196,7 +181,6 @@
     viewRecomputed = false;
     location = null;
     roi = { enabled: false, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
-    parsedCache.clear();
     error = null;
     loading = true;
 
@@ -274,8 +258,9 @@
     return () => clearTimeout(handle);
   });
 
-  // Resolve the active display volume (recomputed result or a loaded output)
-  // and the 3D data behind it for ROI stats.
+  // Resolve the active display volume (recomputed result or a loaded output).
+  // The voxels behind it (for ROI stats) are reported by BrainView once NiiVue
+  // has parsed the volume - we no longer parse the file a second time here.
   $effect(() => {
     if (viewRecomputed && recomputed) {
       activeFile = recomputed.file;
@@ -283,41 +268,16 @@
         ? "recomputed CLEAR-SWI mIP"
         : "recomputed CLEAR-SWI";
       activeDefaultColormap = "gray";
-      activeData = recomputed.data;
-      activeDims = recomputed.dims;
       return;
     }
     const sel = resolveSelected(selectedKey);
     if (!sel) {
       activeFile = null;
-      activeData = null;
-      activeDims = null;
       return;
     }
     activeFile = sel.file;
     activeName = sel.name;
     activeDefaultColormap = sel.kind?.defaultColormap ?? "gray";
-
-    // Parse (cached) for ROI stats — take the first echo if 4D.
-    let cancelled = false;
-    activeData = null;
-    activeDims = null;
-    getParsed(sel.file)
-      .then((v) => {
-        if (cancelled) return;
-        const nxyz = v.nxyz;
-        activeData =
-          v.data.length > nxyz ? v.data.subarray(0, nxyz) : v.data;
-        activeDims = [v.dims[0], v.dims[1], v.dims[2]];
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) {
-          error = `Failed to read ${sel.name}: ${e instanceof Error ? e.message : String(e)}`;
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
   });
 </script>
 
@@ -397,6 +357,7 @@
           {smooth}
           onColormaps={(names) => (availableColormaps = [...names].sort())}
           onLocation={(loc) => (location = loc)}
+          onVolumeData={(v) => (activeVolume = v)}
         />
       </div>
     </main>
@@ -419,7 +380,7 @@
 
   <!-- BOTTOM: ROI stats ---------------------------------------------------- -->
   <section class="roibar">
-    <RoiStats dims={activeDims} data={activeData} {location} bind:roi />
+    <RoiStats volume={activeVolume} {location} bind:roi />
   </section>
 </div>
 

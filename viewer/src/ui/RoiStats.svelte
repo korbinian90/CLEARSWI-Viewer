@@ -4,7 +4,7 @@
   // over the volume's voxels inside the box and update live as the box or the
   // displayed volume changes. A "centre on crosshair" button seeds a small box
   // at the current NiiVue location.
-  import type { PickedLocation } from "./BrainView.svelte";
+  import type { PickedLocation, VolumeData } from "./BrainView.svelte";
 
   export interface Roi {
     enabled: boolean;
@@ -17,26 +17,26 @@
   }
 
   let {
-    dims,
-    data,
+    volume,
     location,
     roi = $bindable(),
   }: {
-    /** Active volume spatial dims, or null when nothing is displayed. */
-    dims: [number, number, number] | null;
-    /** Active volume voxel data (3D, first echo), or null. */
-    data: Float32Array | null;
+    /** Displayed volume's voxels + scaling (read back from NiiVue), or null. */
+    volume: VolumeData | null;
     location: PickedLocation | null;
     roi: Roi;
   } = $props();
+
+  const dims = $derived(volume?.dims ?? null);
 
   function clamp(v: number, lo: number, hi: number): number {
     return v < lo ? lo : v > hi ? hi : v;
   }
 
   const stats = $derived.by(() => {
-    if (!roi.enabled || !data || !dims) return null;
-    const [nx, ny, nz] = dims;
+    if (!roi.enabled || !volume) return null;
+    const { img, slope, inter } = volume;
+    const [nx, ny, nz] = volume.dims;
     const x0 = clamp(Math.min(roi.x0, roi.x1), 0, nx - 1);
     const x1 = clamp(Math.max(roi.x0, roi.x1), 0, nx - 1);
     const y0 = clamp(Math.min(roi.y0, roi.y1), 0, ny - 1);
@@ -53,7 +53,7 @@
       for (let y = y0; y <= y1; y++) {
         const row = z * sliceSize + y * nx;
         for (let x = x0; x <= x1; x++) {
-          const v = data[row + x];
+          const v = img[row + x] * slope + inter;
           if (!Number.isFinite(v)) continue;
           n++;
           sum += v;
@@ -94,14 +94,14 @@
 <div class="roi">
   <div class="head">
     <label class="enable">
-      <input type="checkbox" bind:checked={roi.enabled} disabled={!data} />
+      <input type="checkbox" bind:checked={roi.enabled} disabled={!volume} />
       ROI stats
     </label>
     <button
       type="button"
       class="ch-btn"
       onclick={centreOnCrosshair}
-      disabled={!location || !data}
+      disabled={!location || !volume}
       title="Seed a box centred on the current crosshair voxel"
     >
       Centre on crosshair
@@ -114,7 +114,7 @@
     {/if}
   </div>
 
-  {#if roi.enabled && data && dims}
+  {#if roi.enabled && volume && dims}
     <div class="ranges">
       {#each [["X", "x0", "x1", 0], ["Y", "y0", "y1", 1], ["Z", "z0", "z1", 2]] as [axis, lo, hi, di]}
         <label class="range">
@@ -145,7 +145,7 @@
         <div><span>max</span>{fmt(stats.max)}</div>
       </div>
     {/if}
-  {:else if !data}
+  {:else if !volume}
     <p class="hint">Select an output to enable ROI stats.</p>
   {/if}
 </div>

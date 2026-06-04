@@ -57,17 +57,11 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         ? pipeline.computeMip(msg.params)
         : pipeline.computeSwi(msg.params);
       const niftiBuffer = encodeNifti1(geom, data, pipeline.dims);
-      const roi = data.slice(); // copy so the cached SWI/MIP stays intact
+      // ROI stats read the voxels back from the loaded NiiVue volume, so we
+      // only need to return the encoded NIfTI for display.
       ctx.postMessage(
-        {
-          type: "result",
-          reqId: msg.reqId,
-          niftiBuffer,
-          roi,
-          dims: pipeline.dims,
-          showMip: msg.showMip,
-        },
-        [niftiBuffer, roi.buffer],
+        { type: "result", reqId: msg.reqId, niftiBuffer, showMip: msg.showMip },
+        [niftiBuffer],
       );
     }
   } catch (err) {
