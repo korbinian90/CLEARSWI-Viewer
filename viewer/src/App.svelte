@@ -9,8 +9,9 @@
     type ClassifiedOutput,
     type OutputKind,
   } from "./ingest/classify";
-  import { parseNifti, makeNiftiFile, type NiftiVolume } from "./ingest/nifti";
-  import { SwiPipeline, type SwiParams } from "./processing/swi";
+  import { parseNifti, type NiftiVolume } from "./ingest/nifti";
+  import { type SwiParams } from "./processing/swi";
+  import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, { type PickedLocation } from "./ui/BrainView.svelte";
   import OutputList from "./ui/OutputList.svelte";
   import ParamPanel from "./ui/ParamPanel.svelte";
@@ -73,14 +74,56 @@
   let showMip = $state(false);
   let computing = $state(false);
 
-  let pipeline = $state<SwiPipeline | null>(null);
-  let magVolume = $state<NiftiVolume | null>(null);
   let recomputed = $state<{
     file: File;
     data: Float32Array;
     dims: [number, number, number];
     showMip: boolean;
   } | null>(null);
+
+  // The recompute pipeline runs in a Web Worker (recompute.worker.ts) so the
+  // ~2s compute never blocks the UI. The worker reference is a plain (non-$state)
+  // variable so assigning it does not retrigger the effects that read it.
+  let worker: Worker | null = null;
+  let workerReady = $state(false);
+  let workerNt = $state(0);
+  // Monotonic id so stale results (superseded by a newer parameter change) are
+  // ignored when they arrive.
+  let recomputeToken = 0;
+
+  function teardownWorker() {
+    if (worker) {
+      worker.terminate();
+      worker = null;
+    }
+    workerReady = false;
+    workerNt = 0;
+  }
+
+  function handleWorkerMessage(e: MessageEvent) {
+    const m = e.data;
+    if (m.type === "ready") {
+      workerNt = m.nt;
+      workerReady = true;
+      preparing = false;
+    } else if (m.type === "result") {
+      if (m.reqId !== recomputeToken) return; // superseded
+      recomputed = {
+        file: new File(
+          [m.niftiBuffer],
+          m.showMip ? "recomputed_CLEAR-SWI_mIP.nii" : "recomputed_CLEAR-SWI.nii",
+        ),
+        data: m.roi as Float32Array,
+        dims: m.dims as [number, number, number],
+        showMip: m.showMip,
+      };
+      computing = false;
+    } else if (m.type === "error") {
+      error = `Recompute failed: ${m.message}`;
+      preparing = false;
+      computing = false;
+    }
+  }
 
   const magInputItem = $derived.by(() => {
     for (const o of presentMap.values()) {
@@ -146,8 +189,9 @@
     activeFile = null;
     activeData = null;
     activeDims = null;
-    pipeline = null;
-    magVolume = null;
+    teardownWorker();
+    preparing = false;
+    computing = false;
     recomputed = null;
     viewRecomputed = false;
     location = null;
@@ -176,44 +220,40 @@
     colormapOverride = "";
   });
 
-  // Build the recompute pipeline lazily: only parse the (large) 4D magnitude +
-  // phase once the user actually turns on "View recomputed result". This keeps
-  // the initial folder load fast - the eager parse used to block first display
-  // for several seconds.
+  // Spin up the recompute worker lazily: only on the first "View recomputed
+  // result" toggle. The worker parses the (large) 4D magnitude + phase off the
+  // main thread, so the initial folder load stays fast and the parse never
+  // freezes the UI. The worker is reused while the folder is loaded.
   $effect(() => {
-    if (!viewRecomputed || pipeline) return;
+    if (!viewRecomputed || worker) return;
     const magItem = magInputItem;
     const phaseItem = phaseInputItem;
     if (!magItem || !phaseItem) return;
-    let cancelled = false;
-    preparing = true;
-    (async () => {
-      try {
-        const [mag, phase] = await Promise.all([
-          getParsed(magItem.file),
-          getParsed(phaseItem.file),
-        ]);
-        if (cancelled) return;
-        magVolume = mag;
-        pipeline = new SwiPipeline(mag, phase);
-      } catch (e: unknown) {
-        if (!cancelled) {
-          error = `Recompute setup failed: ${e instanceof Error ? e.message : String(e)}`;
-          pipeline = null;
-        }
-      } finally {
-        if (!cancelled) preparing = false;
-      }
-    })();
-    return () => {
-      cancelled = true;
+    const w = new RecomputeWorker();
+    w.onmessage = handleWorkerMessage;
+    w.onerror = (ev) => {
+      error = `Recompute worker error: ${ev.message}`;
+      preparing = false;
+      computing = false;
     };
+    worker = w;
+    preparing = true;
+    w.postMessage({
+      type: "init",
+      magFile: magItem.file,
+      phaseFile: phaseItem.file,
+    });
   });
 
-  // Re-run the recomputation (debounced) on parameter / input change.
+  // Terminate the worker when the component is destroyed.
+  $effect(() => () => teardownWorker());
+
+  // Re-run the recomputation (debounced) on parameter / input change by posting
+  // to the worker. The worker computes only the displayed volume, encodes it,
+  // and transfers the result back; results are tagged with a token so a stale
+  // one (superseded by a newer change) is ignored.
   $effect(() => {
-    const pl = pipeline;
-    if (!viewRecomputed || !pl || !magVolume) return;
+    if (!viewRecomputed || !workerReady) return;
     // Track every parameter so a change retriggers the effect.
     const mip = showMip;
     const p: SwiParams = {
@@ -226,25 +266,10 @@
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,
     };
-    const geom = magVolume;
     computing = true;
     const handle = setTimeout(() => {
-      try {
-        // Compute only the volume being displayed. The mIP (~0.7s) is skipped
-        // entirely while viewing the SWI; when shown it reuses the cached SWI.
-        const data = mip ? pl.computeMip(p) : pl.computeSwi(p);
-        const file = makeNiftiFile(
-          geom,
-          data,
-          pl.dims,
-          mip ? "recomputed_CLEAR-SWI_mIP.nii" : "recomputed_CLEAR-SWI.nii",
-        );
-        recomputed = { file, data, dims: pl.dims, showMip: mip };
-      } catch (e: unknown) {
-        error = `Recompute failed: ${e instanceof Error ? e.message : String(e)}`;
-      } finally {
-        computing = false;
-      }
+      const reqId = ++recomputeToken;
+      worker?.postMessage({ type: "compute", reqId, params: p, showMip: mip });
     }, 120);
     return () => clearTimeout(handle);
   });
@@ -381,7 +406,7 @@
       <ParamPanel
         enabled={recomputeAvailable}
         {preparing}
-        nt={pipeline?.nt ?? 0}
+        nt={workerNt}
         magLabel={magInputItem?.kind?.label ?? null}
         phaseLabel={phaseInputItem?.kind?.label ?? null}
         {computing}
