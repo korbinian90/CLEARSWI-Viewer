@@ -118,6 +118,50 @@ export function selectPhase(phase: Volume4D): Float32Array {
   return data.slice(off, off + nxyz);
 }
 
+/** Siemens 12-bit phase resolution. The recon stores phase
+ *  as `pixel = phase_rad * 4096/(2π) + 2048`, i.e. [-π,π] -> [0,4096]. */
+const PHASE_PIXEL_RANGE = 4096;
+
+/**
+ * Convert a phase map to radians, auto-detecting the stored convention. ICE
+ * writes phase scaled to a 12-bit pixel range,
+ * and a DICOM->NIfTI conversion may or may not have applied
+ * the RescaleSlope/Intercept. We detect from the value range:
+ *   - already radians (|x| <= ~4)            -> unchanged
+ *   - raw pixels [0, 4096]                    -> x * 2π/4096 − π   (0=-π, 4096=+π)
+ *   - legacy signed [-4096, 4096] (4096 == π) -> x * π/4096
+ * The tanh phase-mask math expects radians, so this runs at the phase boundary.
+ */
+export function phaseToRadians(phase: Float32Array): Float32Array {
+  let mn = Infinity;
+  let mx = -Infinity;
+  const stride = Math.max(1, Math.floor(phase.length / 100_000));
+  for (let i = 0; i < phase.length; i += stride) {
+    const v = phase[i];
+    if (!Number.isFinite(v)) continue;
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+  }
+  if (!Number.isFinite(mn)) return phase;
+
+  const maxAbs = Math.max(Math.abs(mn), Math.abs(mx));
+  // Combined/wrapped phase in radians lives in [-π, π]; allow headroom for
+  // filtered/unwrapped phase before treating values as a scaled pixel range.
+  if (maxAbs <= 4) return phase;
+
+  const out = new Float32Array(phase.length);
+  if (mn >= -1) {
+    // Raw Siemens 12-bit pixels [0, 4096] -> [-π, π].
+    const slope = (2 * Math.PI) / PHASE_PIXEL_RANGE;
+    for (let i = 0; i < phase.length; i++) out[i] = phase[i] * slope - Math.PI;
+  } else {
+    // Legacy signed Siemens phase [-4096, 4096] -> [-π, π] (4096 ≡ π).
+    const slope = Math.PI / PHASE_PIXEL_RANGE;
+    for (let i = 0; i < phase.length; i++) out[i] = phase[i] * slope;
+  }
+  return out;
+}
+
 // ---- magnitude scaling -----------------------------------------------------
 
 /** Robust quantile of a Float32Array, estimated from a subsample so we don't
@@ -293,9 +337,12 @@ export class SwiPipeline {
     return data;
   }
 
-  /** The (pre-filtered) phase used for the mask, selected once and cached. */
+  /** The (pre-filtered) phase used for the mask, in radians, selected once and
+   *  cached. Auto-rescales Siemens pixel-scaled phase back to radians. */
   private combinedPhase(): Float32Array {
-    if (!this.phaseCache) this.phaseCache = selectPhase(this.phase);
+    if (!this.phaseCache) {
+      this.phaseCache = phaseToRadians(selectPhase(this.phase));
+    }
     return this.phaseCache;
   }
 
