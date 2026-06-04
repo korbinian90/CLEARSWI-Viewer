@@ -150,6 +150,43 @@
     return null;
   }
 
+  // Background pre-decompression. After a folder loads, we gunzip the smaller
+  // outputs off the main thread (native DecompressionStream) and hand NiiVue the
+  // raw .nii on later selections, so subsequent loads skip gzip decoding. The
+  // big 4D recompute inputs are skipped (the worker parses those itself, and
+  // they would cost too much memory to cache).
+  const DECOMPRESS_MAX_BYTES = 80 * 1024 * 1024; // skip the large 4D inputs
+  const DECOMPRESS_CACHE_CAP = 400 * 1024 * 1024; // bound total cached bytes
+  const decompressedCache = new Map<string, File>();
+  let preloadToken = 0;
+
+  /** Decompressed .nii for `file` if it was preloaded, else the original. */
+  function displayFile(file: File): File {
+    return decompressedCache.get(file.name) ?? file;
+  }
+
+  async function preloadDecompressed(items: ClassifiedOutput[], token: number) {
+    if (typeof DecompressionStream === "undefined") return; // older browser
+    let cached = 0;
+    for (const o of items) {
+      if (token !== preloadToken) return; // superseded by a new folder
+      const f = o.file;
+      if (!/\.nii\.gz$/i.test(f.name)) continue;
+      if (f.size > DECOMPRESS_MAX_BYTES) continue;
+      if (decompressedCache.has(f.name)) continue;
+      try {
+        const stream = f.stream().pipeThrough(new DecompressionStream("gzip"));
+        const buf = await new Response(stream).arrayBuffer();
+        if (token !== preloadToken) return;
+        decompressedCache.set(f.name, new File([buf], f.name.replace(/\.gz$/i, "")));
+        cached += buf.byteLength;
+        if (cached > DECOMPRESS_CACHE_CAP) return;
+      } catch {
+        /* not gzip / decode failed - leave the original .nii.gz in place */
+      }
+    }
+  }
+
   function resolveSelected(
     key: string | null,
   ): { file: File; name: string; kind: OutputKind | null } | null {
@@ -157,10 +194,12 @@
     if (key.startsWith("other:")) {
       const stem = key.slice(6);
       const item = unmatched.find((u) => u.stem === stem);
-      return item ? { file: item.file, name: stem, kind: null } : null;
+      return item ? { file: displayFile(item.file), name: stem, kind: null } : null;
     }
     const item = presentMap.get(key);
-    return item ? { file: item.file, name: item.stem, kind: item.kind } : null;
+    return item
+      ? { file: displayFile(item.file), name: item.stem, kind: item.kind }
+      : null;
   }
 
   async function onPick(event: Event) {
@@ -181,6 +220,8 @@
     viewRecomputed = false;
     location = null;
     roi = { enabled: false, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
+    decompressedCache.clear();
+    const token = ++preloadToken; // cancels any in-flight preload
     error = null;
     loading = true;
 
@@ -191,6 +232,8 @@
       }
       outputs = classified;
       selectedKey = defaultSelection();
+      // Pre-decompress the smaller outputs in the background for fast switching.
+      void preloadDecompressed(classified, token);
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
