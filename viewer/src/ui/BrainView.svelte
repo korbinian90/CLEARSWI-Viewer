@@ -37,7 +37,7 @@
   let canvas: HTMLCanvasElement;
   let nv: InstanceType<typeof NiiVueGPU> | null = null;
   let ready = $state(false);
-  let loadedKey: string | null = null;
+  let loadedVolume: File | null = null;
 
   onMount(() => {
     nv = new NiiVueGPU({
@@ -72,21 +72,24 @@
     };
   });
 
-  // (Re)load the base volume when the identity key changes.
+  // (Re)load the base volume when a different File is passed. We key on the
+  // File reference, NOT volumeName: recomputed volumes reuse the same display
+  // name, so keying on the name would skip the reload and the view would never
+  // refresh on a parameter change. Each recompute hands us a fresh File object,
+  // so the reference is the correct identity. loadVolumes replaces the whole
+  // volume set, so switching outputs needs no explicit removal.
   $effect(() => {
     if (!nv || !ready) return;
-    const key = volume ? volumeName : null;
-    if (key === loadedKey) return;
-    // loadVolumes replaces the whole volume set, so switching outputs needs no
-    // explicit removal. The null case only happens before the first pick.
+    if (volume === loadedVolume) return;
     if (!volume) {
-      loadedKey = null;
+      loadedVolume = null;
       return;
     }
+    const reloaded = volume;
     nv
       .loadVolumes([{ url: volume, name: volumeName, colormap }])
       .then(() => {
-        loadedKey = key;
+        loadedVolume = reloaded;
       })
       .catch((err: unknown) => console.error("loadVolumes failed:", err));
   });
