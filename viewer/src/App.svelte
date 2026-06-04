@@ -76,11 +76,10 @@
   let pipeline = $state<SwiPipeline | null>(null);
   let magVolume = $state<NiftiVolume | null>(null);
   let recomputed = $state<{
-    swi: Float32Array;
-    mip: Float32Array;
+    file: File;
+    data: Float32Array;
     dims: [number, number, number];
-    swiFile: File;
-    mipFile: File;
+    showMip: boolean;
   } | null>(null);
 
   const magInputItem = $derived.by(() => {
@@ -216,32 +215,31 @@
     const pl = pipeline;
     if (!viewRecomputed || !pl || !magVolume) return;
     // Track every parameter so a change retriggers the effect.
+    const mip = showMip;
     const p: SwiParams = {
       magCombine: params.magCombine,
       echoIndex: params.echoIndex,
       softplus: params.softplus,
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
-      mipSlices: params.mipSlices,
+      // Only read (depend on) mipSlices when the mIP view is active, so changing
+      // it while viewing the SWI does not trigger a recompute.
+      mipSlices: mip ? params.mipSlices : 0,
     };
     const geom = magVolume;
     computing = true;
     const handle = setTimeout(() => {
       try {
-        const res = pl.compute(p);
-        const swiFile = makeNiftiFile(
+        // Compute only the volume being displayed. The mIP (~0.7s) is skipped
+        // entirely while viewing the SWI; when shown it reuses the cached SWI.
+        const data = mip ? pl.computeMip(p) : pl.computeSwi(p);
+        const file = makeNiftiFile(
           geom,
-          res.swi,
-          res.dims,
-          "recomputed_CLEAR-SWI.nii",
+          data,
+          pl.dims,
+          mip ? "recomputed_CLEAR-SWI_mIP.nii" : "recomputed_CLEAR-SWI.nii",
         );
-        const mipFile = makeNiftiFile(
-          geom,
-          res.mip,
-          res.dims,
-          "recomputed_CLEAR-SWI_mIP.nii",
-        );
-        recomputed = { swi: res.swi, mip: res.mip, dims: res.dims, swiFile, mipFile };
+        recomputed = { file, data, dims: pl.dims, showMip: mip };
       } catch (e: unknown) {
         error = `Recompute failed: ${e instanceof Error ? e.message : String(e)}`;
       } finally {
@@ -255,10 +253,12 @@
   // and the 3D data behind it for ROI stats.
   $effect(() => {
     if (viewRecomputed && recomputed) {
-      activeFile = showMip ? recomputed.mipFile : recomputed.swiFile;
-      activeName = showMip ? "recomputed CLEAR-SWI mIP" : "recomputed CLEAR-SWI";
+      activeFile = recomputed.file;
+      activeName = recomputed.showMip
+        ? "recomputed CLEAR-SWI mIP"
+        : "recomputed CLEAR-SWI";
       activeDefaultColormap = "gray";
-      activeData = showMip ? recomputed.mip : recomputed.swi;
+      activeData = recomputed.data;
       activeDims = recomputed.dims;
       return;
     }

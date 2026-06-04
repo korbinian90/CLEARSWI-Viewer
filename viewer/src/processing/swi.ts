@@ -54,12 +54,6 @@ export interface SwiParams {
   mipSlices: number;
 }
 
-export interface SwiResult {
-  swi: Float32Array;
-  mip: Float32Array;
-  dims: [number, number, number];
-}
-
 // ---- echo combination ------------------------------------------------------
 
 /** Combine the echoes of a (possibly 4D) magnitude into one 3D volume. */
@@ -312,6 +306,8 @@ export class SwiPipeline {
   private readonly phase: Volume4D;
   private magCache: { key: string; data: Float32Array } | null = null;
   private phaseCache: Float32Array | null = null;
+  private swiCache: { key: string; data: Float32Array } | null = null;
+  private mipCache: { key: string; data: Float32Array } | null = null;
 
   constructor(mag: Volume4D, phase: Volume4D) {
     if (
@@ -346,13 +342,32 @@ export class SwiPipeline {
     return this.phaseCache;
   }
 
-  /** Run the full recompute for the given parameters. */
-  compute(p: SwiParams): SwiResult {
+  /** Parameters that affect the SWI (everything except the mIP window). */
+  private swiKey(p: SwiParams): string {
+    return `${p.magCombine}:${p.echoIndex}:${p.softplus}:${p.phaseStrength}:${p.phaseType}`;
+  }
+
+  /** Compute (or return the cached) SWI for the given parameters. */
+  computeSwi(p: SwiParams): Float32Array {
+    const key = this.swiKey(p);
+    if (this.swiCache && this.swiCache.key === key) return this.swiCache.data;
     let mag = this.combinedMag(p);
     if (p.softplus) mag = softplusScale(mag);
     const mask = phaseMask(this.combinedPhase(), p.phaseStrength, p.phaseType);
     const swi = multiply(mag, mask);
+    this.swiCache = { key, data: swi };
+    return swi;
+  }
+
+  /** Minimum-intensity projection of the SWI. Reuses the cached SWI, so when
+   *  only mipSlices changes the SWI is not recomputed; cached on (swi, slices)
+   *  so toggling the mIP view back on is instant. */
+  computeMip(p: SwiParams): Float32Array {
+    const swi = this.computeSwi(p);
+    const key = `${this.swiKey(p)}|${p.mipSlices}`;
+    if (this.mipCache && this.mipCache.key === key) return this.mipCache.data;
     const mip = minIP(swi, this.dims, p.mipSlices);
-    return { swi, mip, dims: this.dims };
+    this.mipCache = { key, data: mip };
+    return mip;
   }
 }
