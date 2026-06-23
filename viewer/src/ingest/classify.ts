@@ -42,9 +42,16 @@ export interface OutputKind {
    *  user understands which acquisition it needs. */
   requirement?: string;
   /** When set, this output can feed the live recomputation panel: the 4D
-   *  per-echo magnitude/phase (`magnitude`/`phase`), or the pair used to recover
-   *  the coil-sensitivity field (`echoCombined` / `correctedMag`). */
-  recomputeInput?: "magnitude" | "phase" | "echoCombined" | "correctedMag";
+   *  per-echo magnitude (`magnitude`), the phase used for the mask
+   *  (`filteredPhase` = the pre-tanh high-pass-filtered combined phase, preferred;
+   *  `phase` = the raw combined phase, used only as a fallback), or the pair used
+   *  to recover the coil-sensitivity field (`echoCombined` / `correctedMag`). */
+  recomputeInput?:
+    | "magnitude"
+    | "phase"
+    | "filteredPhase"
+    | "echoCombined"
+    | "correctedMag";
 }
 
 // Order matters: longer / more specific postfixes come before the prefixes
@@ -79,13 +86,27 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     exact: ["clear_swi_phase", "clearswi_phase", "phasemask", "phase_mask"],
   },
   {
+    // The pre-tanh, high-pass-filtered combined phase (ICE filtered-phase export,
+    // already in radians). This is the preferred phase input for the live mask
+    // recompute. Must precede `clearswi` since its name contains `_clear_swi`.
+    id: "clearswi_filtered_phase",
+    label: "CLEAR-SWI filtered phase",
+    group: "CLEAR-SWI",
+    role: "phase",
+    defaultColormap: "gray",
+    patterns: ["_filtered_phase"],
+    exact: ["filtered_phase", "clear_swi_filtered_phase"],
+    requirement: "Needs the filtered-phase export",
+    recomputeInput: "filteredPhase",
+  },
+  {
     id: "clearswi",
     label: "CLEAR-SWI",
     group: "CLEAR-SWI",
     role: "swi",
     defaultColormap: "gray",
     patterns: ["_clear_swi"],
-    exact: ["swi", "clearswi"],
+    exact: ["swi", "clearswi", "clear_swi"],
   },
   {
     id: "echo_combined",

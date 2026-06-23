@@ -14,6 +14,7 @@
     nt,
     magLabel,
     phaseLabel,
+    phaseIsFiltered = false,
     sensitivityAvailable = false,
     computing = false,
     params = $bindable(),
@@ -28,6 +29,10 @@
     nt: number;
     magLabel: string | null;
     phaseLabel: string | null;
+    /** True when the mask is built from the pre-tanh high-pass-filtered phase
+     *  (reproduces the recon); false when falling back to the raw combined
+     *  phase, where the tanh mask is only an approximation. */
+    phaseIsFiltered?: boolean;
     /** True once a coil-sensitivity field has been recovered (enables the
      *  sensitivity-correction toggle). */
     sensitivityAvailable?: boolean;
@@ -73,6 +78,8 @@
     <p class="inputs">
       mag: <code>{magLabel}</code> ({nt} echo{nt === 1 ? "" : "es"}) · phase:
       <code>{phaseLabel}</code>
+      {#if phaseIsFiltered}<span class="ok" title="Pre-tanh high-pass-filtered phase: the tanh mask reproduces the recon's phase mask.">✓ filtered</span>
+      {:else}<span class="warn" title="Raw combined phase (not high-pass filtered): the tanh mask is an approximation, not the recon's mask. Export the filtered phase for a faithful mask.">⚠ raw phase</span>{/if}
     </p>
 
     <label class="view-toggle">
@@ -179,6 +186,14 @@
     color: #999;
     margin: 0 0 0.6rem;
     font-size: 0.78rem;
+  }
+  .inputs .ok {
+    color: #5bbf7b;
+    white-space: nowrap;
+  }
+  .inputs .warn {
+    color: #e0b341;
+    white-space: nowrap;
   }
   code {
     background: #202024;

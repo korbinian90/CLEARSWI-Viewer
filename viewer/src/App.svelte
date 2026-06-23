@@ -9,6 +9,7 @@
     type ClassifiedOutput,
     type OutputKind,
   } from "./ingest/classify";
+  import { runDcm2niix, isDicomName } from "./ingest/dcm2niix";
   import { type SwiParams } from "./processing/swi";
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, {
@@ -25,6 +26,8 @@
   let outputs = $state<ClassifiedOutput[]>([]);
   let error = $state<string | null>(null);
   let loading = $state(false);
+  // Status text shown while loading (e.g. the DICOM -> NIfTI conversion step).
+  let loadingMsg = $state("Loading…");
 
   // First file per matched catalogue id; NIfTI files matching no kind.
   const presentMap = $derived.by(() => {
@@ -135,12 +138,24 @@
     }
     return null;
   });
-  const phaseInputItem = $derived.by(() => {
+  // Phase for the mask: prefer the pre-tanh high-pass-filtered combined phase
+  // (`filteredPhase`), which reproduces the recon's phase mask. Fall back to the
+  // raw combined phase (`phase`, e.g. _Aspire_P) only when no filtered phase was
+  // exported - the tanh mask of a raw wrapped phase is not the recon's mask.
+  const filteredPhaseItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "filteredPhase") return o;
+    }
+    return null;
+  });
+  const combinedPhaseItem = $derived.by(() => {
     for (const o of presentMap.values()) {
       if (o.kind?.recomputeInput === "phase") return o;
     }
     return null;
   });
+  const phaseInputItem = $derived(filteredPhaseItem ?? combinedPhaseItem);
+  const phaseIsFiltered = $derived(filteredPhaseItem !== null);
   // The pair that yields the coil-sensitivity field (field = echoCombined /
   // correctedMag). Both optional; when present, the worker recovers the field
   // and the recompute can apply it per echo before combining.
@@ -247,11 +262,37 @@
     const token = ++preloadToken; // cancels any in-flight preload
     error = null;
     loading = true;
+    loadingMsg = "Loading…";
 
     try {
-      const classified = classify(files);
+      // DICOM ingest: the CLEAR-SWI ICE export writes Enhanced-MR `.dcm` files.
+      // Convert them to NIfTI up front with dcm2niix-wasm (merging per-echo
+      // series into 4D, naming by SeriesDescription so the CLEAR-SWI postfix
+      // survives), then classify the result exactly as for a NIfTI folder. The
+      // raw ICE `.ima` dumps that may sit alongside are ignored.
+      const dicomFiles = files.filter((f) => isDicomName(f.name));
+      let niftiFiles = files.filter(
+        (f) => /\.nii(\.gz)?$/i.test(f.name),
+      );
+      if (dicomFiles.length > 0) {
+        loadingMsg = `Converting ${dicomFiles.length} DICOM file${
+          dicomFiles.length === 1 ? "" : "s"
+        } to NIfTI…`;
+        const converted = await runDcm2niix(dicomFiles);
+        if (converted.length === 0 && niftiFiles.length === 0) {
+          throw new Error(
+            "dcm2niix produced no NIfTI output from the DICOM files.",
+          );
+        }
+        // Converted volumes first so they win as the default selection.
+        niftiFiles = [...converted, ...niftiFiles];
+      }
+
+      const classified = classify(niftiFiles);
       if (classified.length === 0) {
-        throw new Error("No NIfTI (.nii / .nii.gz) files found in the folder.");
+        throw new Error(
+          "No NIfTI (.nii / .nii.gz) or DICOM (.dcm) files found in the folder.",
+        );
       }
       outputs = classified;
       selectedKey = defaultSelection();
@@ -372,7 +413,7 @@
         {#if folderName}
           <p class="folder">📁 <code>{folderName}</code></p>
         {/if}
-        {#if loading}<p class="info">Loading…</p>{/if}
+        {#if loading}<p class="info">{loadingMsg}</p>{/if}
         {#if error}<p class="err">⚠ {error}</p>{/if}
       </section>
 
@@ -439,6 +480,7 @@
         nt={workerNt}
         magLabel={magInputItem?.kind?.label ?? null}
         phaseLabel={phaseInputItem?.kind?.label ?? null}
+        {phaseIsFiltered}
         sensitivityAvailable={workerHasField}
         {computing}
         bind:params
