@@ -52,15 +52,30 @@ export interface SwiParams {
   phaseType: PhaseScalingType;
   /** Number of slices in the minimum-intensity projection window. */
   mipSlices: number;
+  /** Apply the recovered coil-sensitivity correction to each echo before
+   *  combining. Only takes effect when a sensitivity field was supplied to the
+   *  pipeline (see `sensitivityFactor`); a no-op otherwise. */
+  correctSensitivity: boolean;
 }
 
 // ---- echo combination ------------------------------------------------------
 
-/** Combine the echoes of a (possibly 4D) magnitude into one 3D volume. */
+/**
+ * Combine the echoes of a (possibly 4D) magnitude into one 3D volume.
+ *
+ * When `sensFactor` is supplied (length nxyz), each echo voxel is multiplied by
+ * it before combination - this is the recovered coil-sensitivity correction
+ * (`sensitivityFactor`). Because the field is echo-independent and RSS is
+ * degree-1 homogeneous, correcting per echo then RSS-combining equals combining
+ * then correcting, so this reproduces the ICE recon's corrected magnitude. The
+ * multiply stays inside the existing per-voxel loop, so there is no extra 4D
+ * allocation - still inside the no-spatial-ops contract.
+ */
 export function combineEchoes(
   mag: Volume4D,
   mode: MagCombine,
   echoIndex: number,
+  sensFactor: Float32Array | null = null,
 ): Float32Array {
   const { data, dims, nxyz } = mag;
   const nt = dims[3];
@@ -73,7 +88,8 @@ export function combineEchoes(
       for (let e = 0; e < nt; e++) {
         const off = e * nxyz;
         for (let s = 0; s < nxyz; s++) {
-          const v = data[off + s];
+          let v = data[off + s];
+          if (sensFactor) v *= sensFactor[s];
           out[s] += v * v;
         }
       }
@@ -83,7 +99,11 @@ export function combineEchoes(
     case "average": {
       for (let e = 0; e < nt; e++) {
         const off = e * nxyz;
-        for (let s = 0; s < nxyz; s++) out[s] += data[off + s];
+        for (let s = 0; s < nxyz; s++) {
+          let v = data[off + s];
+          if (sensFactor) v *= sensFactor[s];
+          out[s] += v;
+        }
       }
       const inv = 1 / Math.max(1, nt);
       for (let s = 0; s < nxyz; s++) out[s] *= inv;
@@ -91,15 +111,69 @@ export function combineEchoes(
     }
     case "last": {
       const off = (nt - 1) * nxyz;
-      for (let s = 0; s < nxyz; s++) out[s] = data[off + s];
+      for (let s = 0; s < nxyz; s++) {
+        const v = data[off + s];
+        out[s] = sensFactor ? v * sensFactor[s] : v;
+      }
       break;
     }
     case "echo": {
       const e = Math.min(Math.max(0, echoIndex), nt - 1);
       const off = e * nxyz;
-      for (let s = 0; s < nxyz; s++) out[s] = data[off + s];
+      for (let s = 0; s < nxyz; s++) {
+        const v = data[off + s];
+        out[s] = sensFactor ? v * sensFactor[s] : v;
+      }
       break;
     }
+  }
+  return out;
+}
+
+// ---- sensitivity correction (recovered field) ------------------------------
+
+/** Signal floor for the field recovery, as a fraction of the echo-combined
+ *  magnitude's high quantile. Below it (the background, where both source
+ *  magnitudes go toward zero / a fill value and the ratio is meaningless) no
+ *  correction is applied. */
+const SENS_SIGNAL_FRACTION = 1e-3;
+
+/**
+ * Recover the per-voxel coil-sensitivity correction *factor* from the two
+ * magnitudes ICE already exports, with no ICE changes. ICE divides a smooth
+ * sensitivity field `b(x)` out of the echo-combined magnitude:
+ *
+ *   field  b = echoCombined / corrected            (the divided-out field)
+ *   factor f = 1 / b = corrected / echoCombined    (what each echo is multiplied by)
+ *
+ * Multiplying each per-echo magnitude by `f` then RSS-combining reproduces the
+ * recon's `corrected` magnitude, because `b` is echo-independent and RSS is
+ * degree-1 homogeneous (`RSS(m_e / b) = RSS(m_e) / b`).
+ *
+ * Scaling caveat: the two ICE series use different display scalings
+ * (`_EchoCombined` carries a RescaleSlope; `_sensitivity_corrected_mag` does
+ * not), so `f` is recovered only up to a global constant. That is benign here -
+ * `f` is only ever a multiplier and the downstream softplus rescale is quantile
+ * based (scale-relative), so a constant factor shifts absolute intensity but
+ * not contrast or structure.
+ *
+ * Guards: outside the brain both magnitudes approach zero (or a fill value) and
+ * the ratio is undefined, so where `echoCombined` is below a small fraction of
+ * its high quantile we leave the voxel uncorrected (factor 1). `echoCombined`
+ * and `corrected` must share the per-echo magnitude's spatial grid; the caller
+ * slices any stray 4th dimension off first.
+ */
+export function sensitivityFactor(
+  echoCombined: Float32Array,
+  corrected: Float32Array,
+): Float32Array {
+  const n = Math.min(echoCombined.length, corrected.length);
+  const floor = SENS_SIGNAL_FRACTION * sampledQuantile(echoCombined, 0.99);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = echoCombined[i];
+    const f = c > floor ? corrected[i] / c : 1;
+    out[i] = Number.isFinite(f) ? f : 1;
   }
   return out;
 }
@@ -302,14 +376,23 @@ export function minIP(
 export class SwiPipeline {
   readonly dims: [number, number, number];
   readonly nt: number;
+  /** True when a recovered sensitivity field was supplied, so the
+   *  `correctSensitivity` parameter has an effect. */
+  readonly hasField: boolean;
   private readonly mag: Volume4D;
   private readonly phase: Volume4D;
+  /** Per-voxel sensitivity-correction multiplier (length nxyz), or null. */
+  private readonly sensFactor: Float32Array | null;
   private magCache: { key: string; data: Float32Array } | null = null;
   private phaseCache: Float32Array | null = null;
   private swiCache: { key: string; data: Float32Array } | null = null;
   private mipCache: { key: string; data: Float32Array } | null = null;
 
-  constructor(mag: Volume4D, phase: Volume4D) {
+  constructor(
+    mag: Volume4D,
+    phase: Volume4D,
+    sensFactor: Float32Array | null = null,
+  ) {
     if (
       mag.dims[0] !== phase.dims[0] ||
       mag.dims[1] !== phase.dims[1] ||
@@ -321,14 +404,24 @@ export class SwiPipeline {
     }
     this.mag = mag;
     this.phase = phase;
+    // Only honour a sensitivity field that matches the magnitude grid.
+    this.sensFactor =
+      sensFactor && sensFactor.length >= mag.nxyz ? sensFactor : null;
+    this.hasField = this.sensFactor !== null;
     this.dims = [mag.dims[0], mag.dims[1], mag.dims[2]];
     this.nt = mag.dims[3];
   }
 
+  /** The active sensitivity factor for these params (null = no correction). */
+  private activeSens(p: SwiParams): Float32Array | null {
+    return p.correctSensitivity ? this.sensFactor : null;
+  }
+
   private combinedMag(p: SwiParams): Float32Array {
-    const key = `${p.magCombine}:${p.echoIndex}`;
+    const sens = this.activeSens(p);
+    const key = `${p.magCombine}:${p.echoIndex}:${sens ? "c" : "u"}`;
     if (this.magCache && this.magCache.key === key) return this.magCache.data;
-    const data = combineEchoes(this.mag, p.magCombine, p.echoIndex);
+    const data = combineEchoes(this.mag, p.magCombine, p.echoIndex, sens);
     this.magCache = { key, data };
     return data;
   }
@@ -344,7 +437,8 @@ export class SwiPipeline {
 
   /** Parameters that affect the SWI (everything except the mIP window). */
   private swiKey(p: SwiParams): string {
-    return `${p.magCombine}:${p.echoIndex}:${p.softplus}:${p.phaseStrength}:${p.phaseType}`;
+    const sens = this.activeSens(p) ? "c" : "u";
+    return `${p.magCombine}:${p.echoIndex}:${p.softplus}:${p.phaseStrength}:${p.phaseType}:${sens}`;
   }
 
   /** Compute (or return the cached) SWI for the given parameters. */

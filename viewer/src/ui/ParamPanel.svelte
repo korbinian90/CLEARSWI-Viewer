@@ -14,6 +14,7 @@
     nt,
     magLabel,
     phaseLabel,
+    sensitivityAvailable = false,
     computing = false,
     params = $bindable(),
     viewRecomputed = $bindable(false),
@@ -27,6 +28,9 @@
     nt: number;
     magLabel: string | null;
     phaseLabel: string | null;
+    /** True once a coil-sensitivity field has been recovered (enables the
+     *  sensitivity-correction toggle). */
+    sensitivityAvailable?: boolean;
     computing?: boolean;
     params: SwiParams;
     viewRecomputed: boolean;
@@ -94,6 +98,15 @@
               <option value={i}>{i + 1}</option>
             {/each}
           </select>
+        </label>
+      {/if}
+      {#if sensitivityAvailable}
+        <label
+          class="ctl checkbox"
+          title="Divide each echo by the coil-sensitivity field recovered from _EchoCombined / _sensitivity_corrected_mag before combining, reproducing the recon's correction."
+        >
+          <input type="checkbox" bind:checked={params.correctSensitivity} />
+          sensitivity correction
         </label>
       {/if}
       <label class="ctl checkbox">

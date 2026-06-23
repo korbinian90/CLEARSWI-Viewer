@@ -72,6 +72,9 @@
     phaseStrength: 4,
     phaseType: "tanh",
     mipSlices: 7,
+    // On by default: when the sensitivity field is recoverable, reproduce the
+    // recon's corrected magnitude. A no-op when no field is available.
+    correctSensitivity: true,
   });
   let viewRecomputed = $state(false);
   let showMip = $state(false);
@@ -85,6 +88,9 @@
   let worker: Worker | null = null;
   let workerReady = $state(false);
   let workerNt = $state(0);
+  // True once the worker has recovered a sensitivity field from the
+  // echo-combined + sensitivity-corrected magnitude pair.
+  let workerHasField = $state(false);
   // Monotonic id so stale results (superseded by a newer parameter change) are
   // ignored when they arrive.
   let recomputeToken = 0;
@@ -96,12 +102,14 @@
     }
     workerReady = false;
     workerNt = 0;
+    workerHasField = false;
   }
 
   function handleWorkerMessage(e: MessageEvent) {
     const m = e.data;
     if (m.type === "ready") {
       workerNt = m.nt;
+      workerHasField = !!m.hasField;
       workerReady = true;
       preparing = false;
     } else if (m.type === "result") {
@@ -130,6 +138,21 @@
   const phaseInputItem = $derived.by(() => {
     for (const o of presentMap.values()) {
       if (o.kind?.recomputeInput === "phase") return o;
+    }
+    return null;
+  });
+  // The pair that yields the coil-sensitivity field (field = echoCombined /
+  // correctedMag). Both optional; when present, the worker recovers the field
+  // and the recompute can apply it per echo before combining.
+  const echoCombinedItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "echoCombined") return o;
+    }
+    return null;
+  });
+  const correctedMagItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "correctedMag") return o;
     }
     return null;
   });
@@ -269,6 +292,8 @@
       type: "init",
       magFile: magItem.file,
       phaseFile: phaseItem.file,
+      echoCombinedFile: echoCombinedItem?.file,
+      correctedMagFile: correctedMagItem?.file,
     });
   });
 
@@ -289,6 +314,7 @@
       softplus: params.softplus,
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
+      correctSensitivity: params.correctSensitivity,
       // Only read (depend on) mipSlices when the mIP view is active, so changing
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,
@@ -413,6 +439,7 @@
         nt={workerNt}
         magLabel={magInputItem?.kind?.label ?? null}
         phaseLabel={phaseInputItem?.kind?.label ?? null}
+        sensitivityAvailable={workerHasField}
         {computing}
         bind:params
         bind:viewRecomputed

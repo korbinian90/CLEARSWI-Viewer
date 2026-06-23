@@ -41,9 +41,10 @@ export interface OutputKind {
   /** Shown as a greyed hint when this output is absent from the folder, so the
    *  user understands which acquisition it needs. */
   requirement?: string;
-  /** When set, this output can feed the live recomputation panel as the
-   *  multi-echo combined magnitude or phase. */
-  recomputeInput?: "magnitude" | "phase";
+  /** When set, this output can feed the live recomputation panel: the 4D
+   *  per-echo magnitude/phase (`magnitude`/`phase`), or the pair used to recover
+   *  the coil-sensitivity field (`echoCombined` / `correctedMag`). */
+  recomputeInput?: "magnitude" | "phase" | "echoCombined" | "correctedMag";
 }
 
 // Order matters: longer / more specific postfixes come before the prefixes
@@ -94,6 +95,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "gray",
     patterns: ["_echocombined"],
     requirement: "Multi-echo only",
+    recomputeInput: "echoCombined",
   },
   {
     id: "sensitivity_corrected_mag",
@@ -103,6 +105,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "gray",
     patterns: ["_sensitivity_corrected_mag"],
     exact: ["corrected_magnitude", "corrected_mag", "sensitivity_corrected"],
+    recomputeInput: "correctedMag",
   },
 
   // ---- Coil combination (ASPIRE / VRC / storedPO) ------------------------
