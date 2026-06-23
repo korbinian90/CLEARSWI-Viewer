@@ -9,7 +9,7 @@
     type ClassifiedOutput,
     type OutputKind,
   } from "./ingest/classify";
-  import { runDcm2niix, isDicomName } from "./ingest/dcm2niix";
+  import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
   import { type SwiParams } from "./processing/swi";
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, {
@@ -278,7 +278,7 @@
         loadingMsg = `Converting ${dicomFiles.length} DICOM file${
           dicomFiles.length === 1 ? "" : "s"
         } to NIfTI…`;
-        const converted = await runDcm2niix(dicomFiles);
+        const converted = await convertDicomFolder(dicomFiles);
         if (converted.length === 0 && niftiFiles.length === 0) {
           throw new Error(
             "dcm2niix produced no NIfTI output from the DICOM files.",

@@ -163,3 +163,75 @@ export function makeNiftiFile(
     type: "application/octet-stream",
   });
 }
+
+/**
+ * Concatenate several single-volume NIfTI files (the per-echo `_e1.._eN` outputs
+ * dcm2niix writes for a multi-echo series) into one 4D NIfTI File, in the given
+ * order. Datatype, scaling (scl_slope/inter) and the full geometry header are
+ * taken verbatim from the first echo; only the dim fields are patched to 4D, so
+ * the raw image bytes are concatenated unchanged (no re-scaling, no precision
+ * loss). All echoes must share datatype, image length and geometry.
+ *
+ * This is how the viewer gets a 4D `_Aspire_M` without dcm2niix's `-m y` merge:
+ * `-m y` re-hands the x-axis of the merged volume (its srow flips sign) relative
+ * to the 3D series (`_EchoCombined`, `_sensitivity_corrected_mag`, the filtered
+ * phase), which would silently misalign the voxel-wise recompute. The
+ * single-volume conversions all keep the DICOM's orientation, so stacking them
+ * here keeps every recompute input on one voxel grid.
+ */
+export async function concatEchoesToNifti(
+  files: File[],
+  name: string,
+): Promise<File> {
+  if (files.length === 0) throw new Error("concatEchoesToNifti: no files");
+  if (files.length === 1) return files[0];
+
+  const parts = await Promise.all(
+    files.map(async (f) => {
+      let buf = await f.arrayBuffer();
+      if (nifti.isCompressed(buf)) buf = nifti.decompress(buf);
+      if (!nifti.isNIFTI(buf)) throw new Error(`${f.name}: not a NIfTI file`);
+      const header = nifti.readHeader(buf);
+      if (!header.littleEndian) {
+        throw new Error(`${f.name}: big-endian NIfTI is not supported`);
+      }
+      return { buf, header, img: nifti.readImage(header, buf) };
+    }),
+  );
+
+  const h0 = parts[0].header;
+  const imgLen = parts[0].img.byteLength;
+  const nt = parts.length;
+  for (const p of parts) {
+    if (p.img.byteLength !== imgLen || p.header.datatypeCode !== h0.datatypeCode) {
+      throw new Error(
+        `${name}: echo volumes differ in size/datatype; cannot stack to 4D`,
+      );
+    }
+  }
+
+  const VOX_OFFSET = 352; // header (348) + 4 extension-flag bytes (all zero)
+  const out = new ArrayBuffer(VOX_OFFSET + imgLen * nt);
+  const bytes = new Uint8Array(out);
+  // Clone the first echo's 348-byte header verbatim (datatype, scl_slope/inter,
+  // srow/qform/pixdim/xyzt_units all preserved), then patch only the dims.
+  bytes.set(new Uint8Array(parts[0].buf.slice(0, 348)), 0);
+  const dv = new DataView(out);
+  const LE = h0.littleEndian;
+  dv.setInt16(40, 4, LE); // dim[0] = ndim
+  dv.setInt16(48, nt, LE); // dim[4] = echoes
+  dv.setFloat32(76 + 4 * 4, 1, LE); // pixdim[4]
+  dv.setFloat32(108, VOX_OFFSET, LE); // vox_offset
+  // Single-file magic regardless of the source.
+  dv.setUint8(344, 0x6e); // 'n'
+  dv.setUint8(345, 0x2b); // '+'
+  dv.setUint8(346, 0x31); // '1'
+  dv.setUint8(347, 0x00);
+
+  for (let e = 0; e < nt; e++) {
+    bytes.set(new Uint8Array(parts[e].img), VOX_OFFSET + e * imgLen);
+  }
+  return new File([out], name.endsWith(".nii") ? name : `${name}.nii`, {
+    type: "application/octet-stream",
+  });
+}

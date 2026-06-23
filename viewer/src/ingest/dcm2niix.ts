@@ -13,18 +13,22 @@
 // apply here.
 
 import Dcm2niixWorker from "./worker.jpeg.js?worker&inline";
+import { concatEchoesToNifti } from "./nifti";
 
 /** Default dcm2niix arguments for the CLEAR-SWI exports:
- *   -m y   merge the per-echo Enhanced-MR DICOMs of a series into one 4D NIfTI
- *          (the live recompute needs a 4D `_Aspire_M`); distinct series are not
- *          over-merged.
  *   -f %d  name each output by its DICOM SeriesDescription, so the CLEAR-SWI
  *          postfix (`_Aspire_M`, `_CLEAR-SWI_filtered_phase`, ...) survives into
  *          the filename and the classifier matches it exactly as for a real
  *          NIfTI export. dcm2niix also rescales phase series to radians and
  *          carries the slope/intercept into the header.
+ *
+ * Note: we deliberately do NOT pass `-m y`. Merging a multi-echo series into a
+ * 4D volume re-hands dcm2niix's x-axis (the merged srow flips sign) relative to
+ * the single-volume 3D series, which would silently misalign the voxel-wise
+ * recompute. Instead we let each echo convert as its own (correctly oriented)
+ * volume and stack them ourselves (`stackEchoes`).
  */
-export const CLEARSWI_DCM2NIIX_ARGS = ["-m", "y", "-f", "%d"];
+export const CLEARSWI_DCM2NIIX_ARGS = ["-f", "%d"];
 
 interface ConformedFile {
   file: File;
@@ -108,4 +112,63 @@ export async function runDcm2niix(
  *  DICOM and dcm2niix cannot read them). */
 export function isDicomName(name: string): boolean {
   return /\.(dcm|dicom)$/i.test(name);
+}
+
+/** Parse dcm2niix's per-echo filename suffix, e.g. `..._e2` / `..._e2_ph`. The
+ *  group key is the name with the echo index removed (so all echoes of a series
+ *  share it, and magnitude vs `_ph` phase stay distinct); `echo` is the 1-based
+ *  echo number for ordering. Returns null for names without an `_e<N>` token. */
+function echoParts(
+  name: string,
+): { key: string; echo: number; rest: string; ext: string } | null {
+  const m = name.match(/^(.*?)_e(\d+)(_ph|_real|_imaginary)?(\.nii(?:\.gz)?)$/i);
+  if (!m) return null;
+  return { key: m[1] + (m[3] ?? ""), echo: parseInt(m[2], 10), rest: m[3] ?? "", ext: m[4] };
+}
+
+/**
+ * Stack dcm2niix's per-echo outputs into 4D. Files that share a series (same
+ * `echoParts.key`) and have more than one echo are concatenated into one 4D
+ * NIfTI in echo order (so `_Aspire_M_e1..e4` -> a 4D `_Aspire_M`, which the live
+ * recompute combines); single-volume outputs pass through unchanged. Stacking
+ * preserves each echo's exact voxels and the shared geometry (see
+ * `concatEchoesToNifti`), keeping every recompute input on one voxel grid.
+ */
+export async function stackEchoes(files: File[]): Promise<File[]> {
+  const groups = new Map<string, { echo: number; file: File }[]>();
+  const passthrough: File[] = [];
+  for (const f of files) {
+    const p = echoParts(f.name);
+    if (!p) {
+      passthrough.push(f);
+      continue;
+    }
+    const g = groups.get(p.key);
+    if (g) g.push({ echo: p.echo, file: f });
+    else groups.set(p.key, [{ echo: p.echo, file: f }]);
+  }
+
+  const stacked: File[] = [];
+  for (const [key, members] of groups) {
+    if (members.length === 1) {
+      // Single echo (e.g. the combined filtered phase): keep it as-is.
+      stacked.push(members[0].file);
+      continue;
+    }
+    members.sort((a, b) => a.echo - b.echo);
+    const p = echoParts(members[0].file.name)!;
+    stacked.push(
+      await concatEchoesToNifti(members.map((m) => m.file), `${key}${p.ext}`),
+    );
+  }
+  return [...stacked, ...passthrough];
+}
+
+/**
+ * Full DICOM -> NIfTI ingest: convert with dcm2niix-wasm, then stack per-echo
+ * outputs into 4D. Returns NIfTI `File`s ready for the classifier.
+ */
+export async function convertDicomFolder(files: File[]): Promise<File[]> {
+  const converted = await runDcm2niix(files);
+  return stackEchoes(converted);
 }
