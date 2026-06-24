@@ -47,7 +47,8 @@ export interface SwiParams {
   /** 0-based echo index, used when magCombine === "echo". */
   echoIndex: number;
   softplus: boolean;
-  /** Continuous 1..10; higher = stronger vein darkening (tanh). */
+  /** Continuous 0..10; 0 = no phase weighting (SWI = magnitude), higher =
+   *  stronger vein darkening (tanh). */
   phaseStrength: number;
   phaseType: PhaseScalingType;
   /** Number of slices in the minimum-intensity projection window. */
@@ -232,53 +233,91 @@ export function phaseToRadians(phase: Float32Array): Float32Array {
 
 // ---- magnitude scaling -----------------------------------------------------
 
-/** Robust quantile of a Float32Array, estimated from a subsample so we don't
- *  sort the whole brain on every recompute. */
-function sampledQuantile(arr: Float32Array, q: number): number {
-  const target = 50_000;
+/**
+ * Robust quantile of a Float32Array, estimated from a subsample (linear
+ * interpolation, matching Julia's default `quantile`) so we don't sort the whole
+ * brain on every recompute. By default only strictly-positive values count; pass
+ * `positiveOnly = false` to include the background (zeros), which is what
+ * CLEAR-SWI's `estimatequantile` does over the whole volume.
+ */
+function sampledQuantile(arr: Float32Array, q: number, positiveOnly = true): number {
+  const target = 100_000;
   const stride = Math.max(1, Math.floor(arr.length / target));
   const sample: number[] = [];
   for (let i = 0; i < arr.length; i += stride) {
     const v = arr[i];
-    if (v > 0 && Number.isFinite(v)) sample.push(v);
+    if (!Number.isFinite(v)) continue;
+    if (positiveOnly && !(v > 0)) continue;
+    sample.push(v);
   }
   if (sample.length === 0) return 0;
   sample.sort((a, b) => a - b);
-  const idx = Math.min(
-    sample.length - 1,
-    Math.max(0, Math.round(q * (sample.length - 1))),
-  );
-  return sample[idx];
+  const h = (sample.length - 1) * q;
+  const lo = Math.floor(h);
+  const hi = Math.min(lo + 1, sample.length - 1);
+  return sample[lo] + (h - lo) * (sample[hi] - sample[lo]);
 }
 
 /**
- * Smooth soft-thresholding (softPLUS, not softmax). Suppresses the noise floor
- * while preserving bright structure:
- *   y = f * (x - offset)
- *   out = (log(1 + exp(-|y|)) + max(0, y)) / f
- * with offset a low quantile and f set from the magnitude's dynamic range.
+ * CLEAR-SWI magnitude softplus scaling (the recon / CLEARSWI.jl
+ * `softplus_scaling(mag, true)`). Exactly:
+ *   q      = quantile(mag, 0.8)        over the whole volume (background included)
+ *   offset = q / 2,  factor = 2,  f = factor / offset
+ *   sp(x)  = softplus(f·(x − offset)) / f       (numerically stable)
+ *   out    = sp(x) − sp(0)             so background (0) maps to 0
+ * Validated against CLEAR-SWI.jl `swimag`.
+ *
+ * NB: this must match exactly, not just up to a scale/offset - Pearson r is blind
+ * to the `factor` (knee sharpness) and the `sp(0)` baseline, but the final SWI
+ * intensities are not, so an approximation here makes the default look wrong even
+ * at r ≈ 1.
  */
 export function softplusScale(mag: Float32Array): Float32Array {
-  const offset = sampledQuantile(mag, 0.1);
-  const hi = sampledQuantile(mag, 0.95);
-  const f = 4 / Math.max(1e-6, hi - offset);
+  const q = sampledQuantile(mag, 0.8, false);
+  const offset = q / 2;
   const out = new Float32Array(mag.length);
-  for (let i = 0; i < mag.length; i++) {
-    const y = f * (mag[i] - offset);
-    out[i] = (Math.log1p(Math.exp(-Math.abs(y))) + Math.max(0, y)) / f;
+  if (offset <= 0) {
+    out.set(mag);
+    return out;
   }
+  const f = 2 / offset; // factor = 2
+  const core = (arg: number) =>
+    Math.log1p(Math.exp(-Math.abs(arg))) + Math.max(0, arg);
+  const sp = (x: number) => core(f * (x - offset)) / f;
+  const sp0 = sp(0);
+  for (let i = 0; i < mag.length; i++) out[i] = sp(mag[i]) - sp0;
+  return out;
+}
+
+/**
+ * Per-voxel in-brain signal mask from the (echo-combined) magnitude: voxels
+ * brighter than `frac` of a high (99th-percentile) magnitude quantile. Purely
+ * elementwise - no spatial morphology, so it stays inside the no-spatial-ops
+ * contract - it is just a brightness threshold that approximates CLEAR-SWI's
+ * `robustmask`. Its only use is to confine the tanh phase-mask median to brain
+ * tissue (see `phaseMask`): the combined high-pass-filtered phase is a B0-like
+ * field whose out-of-brain values would otherwise skew the median. `frac = 0.1`
+ * reproduces CLEAR-SWI's in-brain median (phase mask r ≈ 0.9999).
+ */
+export function signalMask(mag: Float32Array, frac = 0.1): Float32Array {
+  const thr = frac * sampledQuantile(mag, 0.99);
+  const out = new Float32Array(mag.length);
+  for (let i = 0; i < mag.length; i++) out[i] = mag[i] > thr ? 1 : 0;
   return out;
 }
 
 // ---- phase mask ------------------------------------------------------------
 
 /** Median of the strictly-positive entries (subsampled), used for the tanh
- *  threshold. Falls back to 0 when there are none. */
-function medianPositive(phase: Float32Array): number {
+ *  threshold. When `mask` is given, only voxels with `mask > 0` count, matching
+ *  CLEAR-SWI's `median(phase[brainmask & phase>0])`. Falls back to 0 when there
+ *  are none. */
+function medianPositive(phase: Float32Array, mask?: Float32Array): number {
   const target = 50_000;
   const stride = Math.max(1, Math.floor(phase.length / target));
   const pos: number[] = [];
   for (let i = 0; i < phase.length; i += stride) {
+    if (mask && !(mask[i] > 0)) continue;
     const v = phase[i];
     if (v > 0 && Number.isFinite(v)) pos.push(v);
   }
@@ -293,18 +332,37 @@ function clamp01(v: number): number {
 
 /**
  * Build the phase mask. The tanh form follows CLEAR-SWI:
- *   m    = median(positive phase) * 10 / strength
+ *   m    = median(positive phase over the brain mask) * 10 / strength
  *   mask = (1 + tanh(1 - x/m)) / 2
  * The other types are simple variations on the same threshold m.
+ *
+ * `signal` is the in-brain magnitude mask (see `signalMask`): the median is
+ * taken only over its voxels, matching CLEAR-SWI's `median(phase[mask & >0])`.
+ * Without it the median would include the out-of-brain B0 field and the mask
+ * would be too weak (phase mask r drops from ~0.9999 to ~0.975 vs the recon).
+ *
+ * The phase here must be the combined, unwrapped, high-pass-filtered phase
+ * (what CLEAR-SWI feeds its mask). Applied to a raw *wrapped* phase the tanh
+ * mask is meaningless (it correlates ~0 with the recon mask) - that is the
+ * "corrupted phase" failure mode, not a bug in this function.
+ *
+ * Strength 0 means *no phase weighting*: the mask is identically 1, so
+ * SWI = magnitude (the phase contributes nothing). This is a deliberate special
+ * case, independent of `type`, not the limit of the tanh as strength -> 0.
  */
 export function phaseMask(
   phase: Float32Array,
   strength: number,
   type: PhaseScalingType,
+  signal?: Float32Array,
 ): Float32Array {
-  const med = medianPositive(phase) || 1e-6;
-  const m = (med * 10) / Math.max(0.1, strength);
   const out = new Float32Array(phase.length);
+  if (strength <= 0) {
+    out.fill(1);
+    return out;
+  }
+  const med = medianPositive(phase, signal) || 1e-6;
+  const m = (med * 10) / strength;
 
   for (let i = 0; i < phase.length; i++) {
     const x = phase[i];
@@ -384,6 +442,7 @@ export class SwiPipeline {
   /** Per-voxel sensitivity-correction multiplier (length nxyz), or null. */
   private readonly sensFactor: Float32Array | null;
   private magCache: { key: string; data: Float32Array } | null = null;
+  private maskCache: { key: string; data: Float32Array } | null = null;
   private phaseCache: Float32Array | null = null;
   private swiCache: { key: string; data: Float32Array } | null = null;
   private mipCache: { key: string; data: Float32Array } | null = null;
@@ -426,6 +485,18 @@ export class SwiPipeline {
     return data;
   }
 
+  /** In-brain signal mask from the (pre-softplus) combined magnitude, cached on
+   *  the same key as `combinedMag`. Confines the phase-mask median to brain
+   *  tissue (see `phaseMask` / `signalMask`). */
+  private signalMaskFor(p: SwiParams, combined: Float32Array): Float32Array {
+    const sens = this.activeSens(p);
+    const key = `${p.magCombine}:${p.echoIndex}:${sens ? "c" : "u"}`;
+    if (this.maskCache && this.maskCache.key === key) return this.maskCache.data;
+    const data = signalMask(combined);
+    this.maskCache = { key, data };
+    return data;
+  }
+
   /** The (pre-filtered) phase used for the mask, in radians, selected once and
    *  cached. Auto-rescales Siemens pixel-scaled phase back to radians. */
   private combinedPhase(): Float32Array {
@@ -445,9 +516,17 @@ export class SwiPipeline {
   computeSwi(p: SwiParams): Float32Array {
     const key = this.swiKey(p);
     if (this.swiCache && this.swiCache.key === key) return this.swiCache.data;
-    let mag = this.combinedMag(p);
-    if (p.softplus) mag = softplusScale(mag);
-    const mask = phaseMask(this.combinedPhase(), p.phaseStrength, p.phaseType);
+    const combined = this.combinedMag(p);
+    // Signal mask from the pre-softplus magnitude (confines the phase median to
+    // brain tissue); softplus then scales the magnitude for the SWI product.
+    const signal = this.signalMaskFor(p, combined);
+    const mag = p.softplus ? softplusScale(combined) : combined;
+    const mask = phaseMask(
+      this.combinedPhase(),
+      p.phaseStrength,
+      p.phaseType,
+      signal,
+    );
     const swi = multiply(mag, mask);
     this.swiCache = { key, data: swi };
     return swi;
