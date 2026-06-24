@@ -37,13 +37,13 @@ function readVersion() {
   return pkg.version;
 }
 
-/** Today as YYYY-MM-DD (local time). */
-function today() {
+/** Build timestamp as "YYYY-MM-DD HH:MM" (local time of the build machine). */
+function buildTimestamp() {
   const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+  const p = (n) => String(n).padStart(2, "0");
+  const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const time = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${date} ${time}`;
 }
 
 /** CHANGELOG section for `version` (## [version]); falls back to the first
@@ -82,7 +82,7 @@ export function getVersionInfo() {
   return {
     version,
     hash: hashRaw || "unknown",
-    buildDate: today(),
+    buildDate: buildTimestamp(),
     dirty,
     isRelease: !!process.env.RELEASE_BUILD,
     changelog: latestChangelog(root, version),
