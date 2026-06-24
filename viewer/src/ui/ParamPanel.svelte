@@ -16,9 +16,9 @@
     phaseLabel,
     phaseIsFiltered = false,
     sensitivityAvailable = false,
-    computing = false,
+    canSave = false,
+    onSave,
     params = $bindable(),
-    viewRecomputed = $bindable(false),
     showMip = $bindable(false),
   }: {
     /** True when both a magnitude and a phase input are available. */
@@ -36,14 +36,18 @@
     /** True once a coil-sensitivity field has been recovered (enables the
      *  sensitivity-correction toggle). */
     sensitivityAvailable?: boolean;
-    computing?: boolean;
+    /** True once a recomputed result exists and can be downloaded. */
+    canSave?: boolean;
+    /** Download the current recomputed volume (SWI or mIP) as NIfTI. */
+    onSave?: () => void;
     params: SwiParams;
-    viewRecomputed: boolean;
     showMip: boolean;
   } = $props();
 
-  // Parameter controls are live only once the pipeline is ready.
-  const controlsDisabled = $derived(!viewRecomputed || preparing);
+  // The panel only renders while the Recompute SWI accordion section is open, so
+  // it is always the active view here; controls are live once the deferred
+  // pipeline build has finished.
+  const controlsDisabled = $derived(preparing);
 
   const MAG_COMBINE: { value: MagCombine; label: string }[] = [
     { value: "SNR", label: "SNR (RSS)" },
@@ -62,12 +66,6 @@
 </script>
 
 <div class="param-panel" class:disabled={!enabled}>
-  <div class="head">
-    <h2>Recompute SWI</h2>
-    {#if preparing}<span class="busy">preparing inputs…</span>
-    {:else if computing}<span class="busy">computing…</span>{/if}
-  </div>
-
   {#if !enabled}
     <p class="hint">
       Load a multi-echo combined magnitude (<code>_Aspire_M</code> /
@@ -82,10 +80,14 @@
       {:else}<span class="warn" title="Raw combined phase (not high-pass filtered): the tanh mask is an approximation, not the recon's mask. Export the filtered phase for a faithful mask.">⚠ raw phase</span>{/if}
     </p>
 
-    <label class="view-toggle">
-      <input type="checkbox" bind:checked={viewRecomputed} />
-      View recomputed result
-    </label>
+    <button
+      class="save"
+      disabled={!canSave}
+      onclick={() => onSave?.()}
+      title="Download the current recomputed volume (SWI or mIP) as a NIfTI file"
+    >
+      ⤓ Save recomputed (.nii)
+    </button>
 
     <fieldset disabled={controlsDisabled}>
       <legend>Magnitude</legend>
@@ -128,13 +130,26 @@
         Strength
         <input
           type="range"
-          min="1"
+          min="0"
           max="10"
           step="0.1"
           bind:value={params.phaseStrength}
+          title="0 = no phase weighting (SWI = magnitude); higher = stronger vein darkening."
         />
-        <span class="value">{params.phaseStrength.toFixed(1)}</span>
+        <input
+          type="number"
+          class="num"
+          min="0"
+          max="10"
+          step="0.1"
+          bind:value={params.phaseStrength}
+          aria-label="phase strength"
+          title="0 = no phase weighting (SWI = magnitude); higher = stronger vein darkening."
+        />
       </label>
+      {#if params.phaseStrength === 0}
+        <p class="subhint">Strength 0: no phase weighting (SWI = magnitude).</p>
+      {/if}
       <label class="ctl">
         Scaling type
         <select bind:value={params.phaseType}>
@@ -165,19 +180,6 @@
     font-size: 0.85rem;
     color: #ddd;
   }
-  .head {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-  }
-  h2 {
-    margin: 0 0 0.5rem;
-    font-size: 1rem;
-  }
-  .busy {
-    font-size: 0.72rem;
-    color: #e0b341;
-  }
   .hint {
     color: #888;
     line-height: 1.5;
@@ -202,13 +204,29 @@
     padding: 0 0.25rem;
     font-size: 0.92em;
   }
-  .view-toggle {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    margin-bottom: 0.6rem;
-    color: #fff;
-    font-weight: 600;
+  .save {
+    display: block;
+    width: 100%;
+    margin: 0 0 0.7rem;
+    padding: 0.4rem 0.6rem;
+    background: #1e2a3a;
+    color: #cfe0ff;
+    border: 1px solid #2f4a6e;
+    border-radius: 5px;
+    font: inherit;
+    cursor: pointer;
+  }
+  .save:hover:not(:disabled) {
+    background: #26405f;
+  }
+  .save:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .subhint {
+    margin: -0.1rem 0 0.4rem;
+    color: #8a8a8a;
+    font-size: 0.72rem;
   }
   fieldset {
     border: 1px solid #2c2c33;
@@ -252,6 +270,17 @@
     font-variant-numeric: tabular-nums;
     color: #ccc;
     min-width: 2.2rem;
+    text-align: right;
+  }
+  .num {
+    width: 3.4rem;
+    background: #202024;
+    color: #eee;
+    border: 1px solid #2c2c33;
+    border-radius: 4px;
+    padding: 0.2rem 0.3rem;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
     text-align: right;
   }
 </style>

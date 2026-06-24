@@ -16,6 +16,7 @@
   import BrainView, {
     type PickedLocation,
     type VolumeData,
+    type ViewMode,
   } from "./ui/BrainView.svelte";
   import OutputList from "./ui/OutputList.svelte";
   import ParamPanel from "./ui/ParamPanel.svelte";
@@ -47,6 +48,18 @@
   let colormapOverride = $state(""); // "" = use the output's default
   let smooth = $state(false);
   let location = $state<PickedLocation | null>(null);
+  // Viewer layout: default to the axial-hero multiplanar (transversal large).
+  let view = $state<ViewMode>("multi");
+  // Left sidebar accordion: exactly one of the two panels open at a time.
+  let openPanel = $state<"load" | "recompute">("load");
+
+  const VIEW_OPTIONS: { value: ViewMode; label: string }[] = [
+    { value: "multi", label: "Multi (axial large)" },
+    { value: "axial", label: "Axial" },
+    { value: "coronal", label: "Coronal" },
+    { value: "sagittal", label: "Sagittal" },
+    { value: "render", label: "3D render" },
+  ];
 
   let roi = $state<Roi>({
     enabled: false,
@@ -72,15 +85,20 @@
   let params = $state<SwiParams>({
     magCombine: "SNR",
     echoIndex: 0,
-    softplus: false,
+    // CLEAR-SWI defaults: the recon always softplus-scales and
+    // projects 8 slices, so the out-of-the-box recompute matches `_CLEAR-SWI`.
+    softplus: true,
     phaseStrength: 4,
     phaseType: "tanh",
-    mipSlices: 7,
+    mipSlices: 8,
     // On by default: when the sensitivity field is recoverable, reproduce the
     // recon's corrected magnitude. A no-op when no field is available.
     correctSensitivity: true,
   });
-  let viewRecomputed = $state(false);
+  // View the recomputed result whenever the "Recompute SWI" sidebar panel is the
+  // open one; "Load image" open means view the selected loaded output. (Replaces
+  // the old explicit "View recomputed result" checkbox.)
+  const viewRecomputed = $derived(openPanel === "recompute");
   let showMip = $state(false);
   let computing = $state(false);
 
@@ -131,6 +149,22 @@
       preparing = false;
       computing = false;
     }
+  }
+
+  // Download the current recomputed volume (the displayed SWI or mIP) as a
+  // single-file NIfTI. The worker already encoded it with the input geometry, so
+  // it loads back aligned in any viewer. Works offline under file:// (object URL,
+  // no network).
+  function saveRecomputed() {
+    if (!recomputed) return;
+    const url = URL.createObjectURL(recomputed.file);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = recomputed.file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   const magInputItem = $derived.by(() => {
@@ -256,7 +290,7 @@
     preparing = false;
     computing = false;
     recomputed = null;
-    viewRecomputed = false;
+    openPanel = "load";
     location = null;
     roi = { enabled: false, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
     decompressedCache.clear();
@@ -409,42 +443,96 @@
   </header>
 
   <div class="workspace">
-    <!-- LEFT: picker + outputs ------------------------------------------- -->
+    <!-- LEFT: collapsible Load / Recompute accordion --------------------- -->
     <aside class="left">
-      <section class="dropzone">
-        <label>
-          <input type="file" webkitdirectory multiple onchange={onPick} />
-          <span>Choose a folder…</span>
-        </label>
-        {#if folderName}
-          <p class="folder">📁 <code>{folderName}</code></p>
+      <section class="panel">
+        <button
+          type="button"
+          class="panel-head"
+          class:open={openPanel === "load"}
+          aria-expanded={openPanel === "load"}
+          onclick={() => (openPanel = "load")}
+        >
+          <span class="chevron">▾</span> Load image
+        </button>
+        {#if openPanel === "load"}
+          <div class="panel-body">
+            <section class="dropzone">
+              <label>
+                <input type="file" webkitdirectory multiple onchange={onPick} />
+                <span>Choose a folder…</span>
+              </label>
+              {#if folderName}
+                <p class="folder">📁 <code>{folderName}</code></p>
+              {/if}
+              {#if loading}<p class="info">{loadingMsg}</p>{/if}
+              {#if error}<p class="err">⚠ {error}</p>{/if}
+            </section>
+
+            {#if outputs.length > 0}
+              <p class="count">
+                {presentMap.size + unmatched.length} NIfTI volume{presentMap.size +
+                  unmatched.length ===
+                1
+                  ? ""
+                  : "s"} detected
+              </p>
+              <OutputList
+                catalog={OUTPUT_CATALOG}
+                groups={OUTPUT_GROUPS}
+                {presentIds}
+                {unmatched}
+                bind:selectedKey
+              />
+            {/if}
+          </div>
         {/if}
-        {#if loading}<p class="info">{loadingMsg}</p>{/if}
-        {#if error}<p class="err">⚠ {error}</p>{/if}
       </section>
 
-      {#if outputs.length > 0}
-        <p class="count">
-          {presentMap.size + unmatched.length} NIfTI volume{presentMap.size +
-            unmatched.length ===
-          1
-            ? ""
-            : "s"} detected
-        </p>
-        <OutputList
-          catalog={OUTPUT_CATALOG}
-          groups={OUTPUT_GROUPS}
-          {presentIds}
-          {unmatched}
-          bind:selectedKey
-        />
-      {/if}
+      <section class="panel">
+        <button
+          type="button"
+          class="panel-head"
+          class:open={openPanel === "recompute"}
+          aria-expanded={openPanel === "recompute"}
+          onclick={() => (openPanel = "recompute")}
+        >
+          <span class="chevron">▾</span> Recompute SWI
+          {#if preparing}<span class="busy">preparing…</span>
+          {:else if computing}<span class="busy">computing…</span>{/if}
+        </button>
+        {#if openPanel === "recompute"}
+          <div class="panel-body">
+            <ParamPanel
+              enabled={recomputeAvailable}
+              {preparing}
+              nt={workerNt}
+              magLabel={magInputItem?.kind?.label ?? null}
+              phaseLabel={phaseInputItem?.kind?.label ?? null}
+              {phaseIsFiltered}
+              sensitivityAvailable={workerHasField}
+              canSave={recomputed !== null}
+              onSave={saveRecomputed}
+              bind:params
+              bind:showMip
+            />
+          </div>
+        {/if}
+      </section>
     </aside>
 
     <!-- CENTER: viewer --------------------------------------------------- -->
     <main class="center">
       <div class="view-toolbar">
         <span class="name" title={activeName}>{activeName || "—"}</span>
+        <label class="cmap">
+          View
+          <select bind:value={view}>
+            {#each VIEW_OPTIONS as o}
+              <option value={o.value}>{o.label}</option>
+            {/each}
+          </select>
+        </label>
         <label class="cmap">
           Colormap
           <select bind:value={colormapOverride} disabled={!activeFile}>
@@ -471,29 +559,14 @@
           volumeName={activeName}
           colormap={effectiveColormap}
           {smooth}
+          {view}
+          autoscale={viewRecomputed && recomputed !== null}
           onColormaps={(names) => (availableColormaps = [...names].sort())}
           onLocation={(loc) => (location = loc)}
           onVolumeData={(v) => (activeVolume = v)}
         />
       </div>
     </main>
-
-    <!-- RIGHT: parameter tuning ------------------------------------------ -->
-    <aside class="right">
-      <ParamPanel
-        enabled={recomputeAvailable}
-        {preparing}
-        nt={workerNt}
-        magLabel={magInputItem?.kind?.label ?? null}
-        phaseLabel={phaseInputItem?.kind?.label ?? null}
-        {phaseIsFiltered}
-        sensitivityAvailable={workerHasField}
-        {computing}
-        bind:params
-        bind:viewRecomputed
-        bind:showMip
-      />
-    </aside>
   </div>
 
   <!-- BOTTOM: ROI stats ---------------------------------------------------- -->
@@ -510,7 +583,7 @@
     font-family: system-ui, sans-serif;
   }
   .app {
-    max-width: 1500px;
+    max-width: 1700px;
     margin: 0 auto;
     padding: 1.25rem;
   }
@@ -524,7 +597,7 @@
 
   .workspace {
     display: grid;
-    grid-template-columns: 290px 1fr 310px;
+    grid-template-columns: 320px 1fr;
     gap: 1rem;
     align-items: start;
   }
@@ -534,10 +607,52 @@
     }
   }
 
-  aside.left,
-  aside.right {
+  /* Left sidebar: stacked collapsible panels (Load image / Recompute SWI). */
+  aside.left {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    align-self: start;
+  }
+  .panel {
     background: #1a1a1a;
     border-radius: 8px;
+    overflow: hidden;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    text-align: left;
+    background: #202024;
+    color: #fff;
+    border: none;
+    padding: 0.55rem 0.85rem;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .panel-head:hover {
+    background: #25252b;
+  }
+  .panel-head .chevron {
+    display: inline-block;
+    color: #8ab4f8;
+    font-size: 0.8rem;
+    transform: rotate(-90deg);
+    transition: transform 0.15s ease;
+  }
+  .panel-head.open .chevron {
+    transform: rotate(0deg);
+  }
+  .panel-head .busy {
+    margin-left: auto;
+    font-size: 0.72rem;
+    font-weight: 400;
+    color: #e0b341;
+  }
+  .panel-body {
     padding: 0.85rem;
   }
 
@@ -636,12 +751,14 @@
     border-color: #5a86c2;
   }
   .canvas-wrap {
-    height: 560px;
+    height: 72vh;
+    min-height: 480px;
     position: relative;
   }
   @media (max-width: 1100px) {
     .canvas-wrap {
-      height: 440px;
+      height: 60vh;
+      min-height: 420px;
     }
   }
 
