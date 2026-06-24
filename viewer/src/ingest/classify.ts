@@ -1,12 +1,19 @@
 // Classify a folder of NIfTI files against the CLEAR-SWI ICE pipeline output
 // catalogue.
 //
-// Every ICE output carries a fixed SequenceDescription postfix (e.g.
-// `_CLEAR-SWI`, `_Romeo_B0`). After DICOM -> NIfTI conversion that postfix
-// survives in the filename, so we can classify purely by name match - no
-// header parse. Matching is deliberately flexible: case-insensitive, and `-`
-// and `_` are treated as interchangeable, so `CLEAR-SWI`, `clear_swi` and
-// `CLEAR_SWI` all resolve to the same kind.
+// Two signals, in priority order:
+//  1. DICOM header metadata (`DicomMeta`, from the dcm2niix BIDS JSON sidecar) -
+//     primarily `ImageType` (0008,0008). This is the authoritative classifier:
+//     it is always present and semantic (`…M…SWI`, `…M…ASPIRE GlobalScaling`,
+//     `…P…ASPIRE`, plain `…M…`), so it distinguishes images that the filename
+//     cannot - e.g. a Siemens product magnitude whose protocol is named
+//     "CLEAR-SWI" vs the actual CLEAR-SWI SWI output (both end in `clear_swi`).
+//  2. Filename postfix match - the fallback when there is no sidecar (a folder
+//     of plain NIfTI files) or the SeriesDescription was anonymised away. Every
+//     ICE output carries a fixed SequenceDescription postfix (e.g. `_CLEAR-SWI`,
+//     `_Romeo_B0`) that survives DICOM -> NIfTI conversion. Matching is flexible:
+//     case-insensitive, `-`/`_` interchangeable, and the rightmost postfix wins
+//     so a keyword repeated in the protocol prefix does not mis-hit.
 
 export type OutputRole =
   | "swi" // composed susceptibility-weighted image
@@ -31,8 +38,9 @@ export interface OutputKind {
   /** Filename postfix patterns (already normalized: lowercased, `-` -> `_`).
    *  Matched as substrings, so they catch the ICE DICOM-export convention where
    *  the postfix trails a long protocol prefix (e.g. `<subj>_<seq>_CLEAR-SWI`).
-   *  First catalogue entry whose pattern is found in the (normalized) filename
-   *  stem wins, so more specific entries must precede their prefixes. */
+   *  The pattern matching furthest right in the stem wins (see `matchKind`), so
+   *  a keyword that also appears in the prefix loses to the real trailing
+   *  postfix; ties break toward the longer pattern. */
   patterns: string[];
   /** Exact (whole normalized stem) matches, for CLEAR-SWI.jl's bare output
    *  names (`swi`, `aspire`, `globalscaling`, …) where a loose substring match
@@ -151,6 +159,28 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     recomputeInput: "phase",
   },
   {
+    // Siemens product magnitude (the scanner's own recon, ImageType `M` with no
+    // ASPIRE/SWI/GlobalScaling marker). Header-only: no filename pattern, since
+    // its name is just the protocol (e.g. `…CLEAR-SWI`) and would otherwise
+    // collide with the SWI output. Distinguished purely by ImageType.
+    id: "product_mag",
+    label: "Magnitude (product)",
+    group: "Coil combination",
+    role: "magnitude",
+    defaultColormap: "gray",
+    patterns: [],
+    requirement: "Siemens product recon (ImageType M)",
+  },
+  {
+    id: "product_phase",
+    label: "Phase (product)",
+    group: "Coil combination",
+    role: "phase",
+    defaultColormap: "hsv",
+    patterns: [],
+    requirement: "Siemens product recon (ImageType P)",
+  },
+  {
     id: "qmetric",
     label: "Q-metric",
     group: "Coil combination",
@@ -164,7 +194,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     group: "Coil combination",
     role: "magnitude",
     defaultColormap: "gray",
-    patterns: ["_magofcxsum"],
+    patterns: ["_magofcxsum", "_magcxsum"],
   },
 
   // ---- Phase unwrapping / field maps -------------------------------------
@@ -175,6 +205,14 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "phase",
     defaultColormap: "hsv",
     patterns: ["_romeo_p"],
+  },
+  {
+    id: "uncorrected_phase",
+    label: "Uncorrected phase",
+    group: "Phase / field maps",
+    role: "phase",
+    defaultColormap: "hsv",
+    patterns: ["_uncorrected_phase"],
   },
   {
     id: "romeo_b0",
@@ -231,6 +269,19 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   },
 ];
 
+/** DICOM header fields used for classification, read from the dcm2niix BIDS
+ *  JSON sidecar. All optional - any may be absent (e.g. anonymised exports drop
+ *  SeriesDescription), but `imageType` is virtually always present. */
+export interface DicomMeta {
+  /** ImageType (0008,0008), e.g. `["ORIGINAL","PRIMARY","M","ND","SWI"]`. */
+  imageType?: string[];
+  seriesDescription?: string;
+  protocolName?: string;
+  echoTime?: number;
+  echoNumber?: number;
+  seriesNumber?: number;
+}
+
 /** A NIfTI file matched (or not) to a catalogue kind. */
 export interface ClassifiedOutput {
   file: File;
@@ -261,25 +312,170 @@ function isNifti(name: string): boolean {
   return lower.endsWith(".nii") || lower.endsWith(".nii.gz");
 }
 
-/** Match a single filename stem to a catalogue kind (first specific match).
- *  Exact whole-stem names (CLEAR-SWI.jl outputs) are tried before the substring
- *  postfix patterns (ICE DICOM-export outputs). */
+/**
+ * Match a single filename stem to a catalogue kind.
+ *
+ * Exact whole-stem names (CLEAR-SWI.jl bare outputs) win outright. Otherwise we
+ * pick the postfix pattern that occurs *furthest right* in the stem: the ICE
+ * SequenceDescription postfix trails the protocol prefix, so when that prefix
+ * itself contains a catalogue keyword - e.g. a folder whose every series is
+ * named `EnhancedMRImage_CLEAR-SWI_<postfix>` - the real postfix (rightmost)
+ * still wins over the keyword buried in the prefix. Without this,
+ * `EnhancedMRImage_CLEAR-SWI_Aspire_M` would match `_clear_swi` (from the prefix)
+ * and be mislabelled the SWI image instead of the combined magnitude.
+ *
+ * Ties on position go to the longer (more specific) pattern, then to catalogue
+ * order, so `_clear_swi_mag` still beats `_clear_swi` at the same offset.
+ */
 export function matchKind(stem: string): OutputKind | null {
   const norm = normalize(stem);
   for (const kind of OUTPUT_CATALOG) {
     if (kind.exact?.includes(norm)) return kind;
-    if (kind.patterns.some((p) => norm.includes(p))) return kind;
   }
+  let best: { kind: OutputKind; pos: number; len: number; order: number } | null =
+    null;
+  let order = 0;
+  for (const kind of OUTPUT_CATALOG) {
+    for (const p of kind.patterns) {
+      const pos = norm.lastIndexOf(p);
+      if (pos < 0) continue;
+      if (
+        best === null ||
+        pos > best.pos ||
+        (pos === best.pos && p.length > best.len) ||
+        (pos === best.pos && p.length === best.len && order < best.order)
+      ) {
+        best = { kind, pos, len: p.length, order };
+      }
+    }
+    order++;
+  }
+  return best?.kind ?? null;
+}
+
+const BY_ID = new Map(OUTPUT_CATALOG.map((k) => [k.id, k]));
+function kindById(id: string): OutputKind | null {
+  return BY_ID.get(id) ?? null;
+}
+
+/**
+ * Classify from DICOM `ImageType` (0008,0008), the authoritative signal. The
+ * CLEAR-SWI-specific markers (`SWI`, `ASPIRE`, `GLOBALSCALING`) are decisive and
+ * separate the magnitude family that filenames cannot:
+ *   …M…SWI                      -> SWI (or its mIP - refined by name/description)
+ *   …M…ASPIRE [GLOBALSCALING]   -> combined magnitude (Aspire_M)
+ *   …P…ASPIRE                   -> combined phase (Aspire_P)
+ *   …M… (no marker)             -> Siemens product magnitude
+ *   …P… (no marker)             -> Siemens product phase
+ * Returns null when ImageType carries no usable signal (caller falls back to the
+ * filename / SeriesDescription).
+ */
+function classifyByImageType(it: string[]): OutputKind | null {
+  const up = it.map((s) => s.toUpperCase());
+  const has = (t: string) => up.includes(t);
+  const mag = has("M") || has("MAGNITUDE");
+  const phase = has("P") || has("PHASE");
+
+  if (has("SWI")) return kindById("clearswi");
+  if (has("GLOBALSCALING") || (has("ASPIRE") && mag)) return kindById("combined_mag");
+  if (has("ASPIRE") && phase) return kindById("combined_phase");
+  if (mag) return kindById("product_mag");
+  if (phase) return kindById("product_phase");
   return null;
 }
 
-/** Classify every NIfTI file in the selection. Non-NIfTI files are ignored. */
-export function classify(files: File[]): ClassifiedOutput[] {
-  const out: ClassifiedOutput[] = [];
-  for (const file of files) {
-    if (!isNifti(file.name)) continue;
-    const stem = stripNiftiSuffix(file.name);
-    out.push({ file, stem, kind: matchKind(stem) });
+/**
+ * Classify one file using its sidecar metadata, layered over the filename.
+ *
+ * Name first: the SeriesDescription / filename postfix is reliable for the
+ * distinctly-named outputs (Aspire_M, EchoCombined, sensitivity-corrected, R2*,
+ * B0, filtered phase, the SWI and its mIP) and is used as-is. ImageType then
+ * does two things the name cannot:
+ *   - Corrects the protocol-name collision: when the name resolves to the SWI
+ *     but ImageType is NOT `SWI` (the real SWI is always ImageType `SWI`), the
+ *     file is a Siemens product magnitude/phase whose protocol is merely named
+ *     "CLEAR-SWI" - rewrite it to the product image.
+ *   - Fills gaps: when the name matches nothing (anonymised SeriesDescription,
+ *     numeric filenames), ImageType supplies the coarse role.
+ */
+export function classifyWithMeta(meta: DicomMeta, stem: string): OutputKind | null {
+  const it = meta.imageType ?? [];
+  const desc = (meta.seriesDescription ?? "").trim();
+  const byName = (desc && matchKind(desc)) || matchKind(stem);
+  const byType = it.length ? classifyByImageType(it) : null;
+
+  // When the name resolves to the generic SWI but ImageType *positively*
+  // identifies a different combined image (an ASPIRE/GlobalScaling magnitude or
+  // phase), trust ImageType. We deliberately do NOT downgrade to a product image
+  // on the mere absence of an `SWI` marker: some recons tag the CLEAR-SWI output
+  // without one, and mislabelling the real SWI as a product hides it entirely.
+  if (
+    byName?.id === "clearswi" &&
+    (byType?.id === "combined_mag" || byType?.id === "combined_phase")
+  ) {
+    return byType;
   }
-  return out;
+  // Name is authoritative when it matched; ImageType fills the gap when the name
+  // matched nothing (anonymised description / numeric filenames) - including the
+  // product magnitude/phase.
+  return byName ?? byType;
+}
+
+/**
+ * Longest common prefix of the normalized names (the shared protocol prefix,
+ * e.g. `clear_swi` when every series is `CLEAR-SWI[_…]`). "" when there is no
+ * shared prefix or fewer than two names. Used to spot the bare-protocol series.
+ */
+function commonPrefix(norms: string[]): string {
+  if (norms.length < 2) return "";
+  let p = norms[0];
+  for (let i = 1; i < norms.length && p; i++) {
+    const n = norms[i];
+    let j = 0;
+    while (j < p.length && j < n.length && p[j] === n[j]) j++;
+    p = p.slice(0, j);
+  }
+  return p;
+}
+
+/**
+ * Classify every NIfTI file in the selection. Non-NIfTI files are ignored.
+ * `meta` (keyed by NIfTI filename) supplies DICOM-header classification for the
+ * DICOM-ingest path; files without an entry fall back to filename matching.
+ *
+ * The Siemens product image is detected structurally: its name is the bare
+ * protocol (e.g. `CLEAR-SWI`) that every CLEAR-SWI output extends
+ * (`CLEAR-SWI_Aspire_M`, `CLEAR-SWI_CLEAR-SWI`, …). It collides with the SWI by
+ * both filename and (when ImageType is just `M`) header, so we identify it as
+ * the series whose name equals the folder's common prefix and label it from the
+ * M/P role - the SWI keeps its `_CLEAR-SWI` postfix and stays distinct.
+ */
+export function classify(
+  files: File[],
+  meta?: Map<string, DicomMeta>,
+): ClassifiedOutput[] {
+  const items = files
+    .filter((f) => isNifti(f.name))
+    .map((file) => {
+      const stem = stripNiftiSuffix(file.name);
+      const m = meta?.get(file.name);
+      // SeriesDescription is cleaner than the filename for prefix detection
+      // (no echo/part suffixes); fall back to the stem when it is absent.
+      const norm = normalize((m?.seriesDescription ?? "").trim() || stem);
+      return { file, stem, m, norm };
+    });
+
+  const protocol = commonPrefix(items.map((i) => i.norm));
+
+  return items.map(({ file, stem, m, norm }) => {
+    let kind: OutputKind | null;
+    if (protocol && norm === protocol) {
+      // Bare-protocol series = the Siemens product image (mag unless ImageType P).
+      const isPhase = (m?.imageType ?? []).some((s) => s.toUpperCase() === "P");
+      kind = kindById(isPhase ? "product_phase" : "product_mag");
+    } else {
+      kind = m ? classifyWithMeta(m, stem) : matchKind(stem);
+    }
+    return { file, stem, kind };
+  });
 }

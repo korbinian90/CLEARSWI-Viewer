@@ -8,6 +8,7 @@
     OUTPUT_GROUPS,
     type ClassifiedOutput,
     type OutputKind,
+    type DicomMeta,
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
   import { type SwiParams } from "./processing/swi";
@@ -274,21 +275,26 @@
       let niftiFiles = files.filter(
         (f) => /\.nii(\.gz)?$/i.test(f.name),
       );
+      // DICOM-header metadata (ImageType, ...) keyed by converted NIfTI name,
+      // for header-based classification; direct NIfTI files have no entry and
+      // fall back to filename matching.
+      let dicomMeta: Map<string, DicomMeta> | undefined;
       if (dicomFiles.length > 0) {
         loadingMsg = `Converting ${dicomFiles.length} DICOM file${
           dicomFiles.length === 1 ? "" : "s"
         } to NIfTI…`;
         const converted = await convertDicomFolder(dicomFiles);
-        if (converted.length === 0 && niftiFiles.length === 0) {
+        if (converted.files.length === 0 && niftiFiles.length === 0) {
           throw new Error(
             "dcm2niix produced no NIfTI output from the DICOM files.",
           );
         }
+        dicomMeta = converted.meta;
         // Converted volumes first so they win as the default selection.
-        niftiFiles = [...converted, ...niftiFiles];
+        niftiFiles = [...converted.files, ...niftiFiles];
       }
 
-      const classified = classify(niftiFiles);
+      const classified = classify(niftiFiles, dicomMeta);
       if (classified.length === 0) {
         throw new Error(
           "No NIfTI (.nii / .nii.gz) or DICOM (.dcm) files found in the folder.",

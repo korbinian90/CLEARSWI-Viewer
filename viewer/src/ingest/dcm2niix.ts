@@ -14,13 +14,17 @@
 
 import Dcm2niixWorker from "./worker.jpeg.js?worker&inline";
 import { concatEchoesToNifti } from "./nifti";
+import type { DicomMeta } from "./classify";
 
 /** Default dcm2niix arguments for the CLEAR-SWI exports:
+ *   -b y   emit a BIDS JSON sidecar per output, carrying the DICOM header fields
+ *          (ImageType, SeriesDescription, EchoTime, ...) the classifier uses.
+ *          ImageType is the authoritative signal - it distinguishes images the
+ *          filename cannot (e.g. a Siemens product magnitude vs the SWI output).
  *   -f %d  name each output by its DICOM SeriesDescription, so the CLEAR-SWI
  *          postfix (`_Aspire_M`, `_CLEAR-SWI_filtered_phase`, ...) survives into
- *          the filename and the classifier matches it exactly as for a real
- *          NIfTI export. dcm2niix also rescales phase series to radians and
- *          carries the slope/intercept into the header.
+ *          the filename as a fallback. dcm2niix also rescales phase series to
+ *          radians and carries the slope/intercept into the header.
  *
  * Note: we deliberately do NOT pass `-m y`. Merging a multi-echo series into a
  * 4D volume re-hands dcm2niix's x-axis (the merged srow flips sign) relative to
@@ -28,7 +32,7 @@ import { concatEchoesToNifti } from "./nifti";
  * recompute. Instead we let each echo convert as its own (correctly oriented)
  * volume and stack them ourselves (`stackEchoes`).
  */
-export const CLEARSWI_DCM2NIIX_ARGS = ["-f", "%d"];
+export const CLEARSWI_DCM2NIIX_ARGS = ["-b", "y", "-f", "%d"];
 
 interface ConformedFile {
   file: File;
@@ -90,7 +94,11 @@ export async function runDcm2niix(
           }
           const { convertedFiles = [], exitCode } = res;
           if (exitCode === 0 || exitCode === 3) {
-            resolve(convertedFiles.filter((f) => /\.nii(\.gz)?$/i.test(f.name)));
+            // Keep the NIfTI volumes and their BIDS JSON sidecars; drop the rest
+            // (bval/bvec/etc.). The sidecars feed header-based classification.
+            resolve(
+              convertedFiles.filter((f) => /\.(nii(\.gz)?|json)$/i.test(f.name)),
+            );
           } else {
             reject(new Error(`dcm2niix exited with code ${exitCode}`));
           }
@@ -126,6 +134,34 @@ function echoParts(
   return { key: m[1] + (m[3] ?? ""), echo: parseInt(m[2], 10), rest: m[3] ?? "", ext: m[4] };
 }
 
+/** Strip the NIfTI / JSON extension so a `.nii(.gz)` volume and its `.json`
+ *  sidecar share a lookup key (dcm2niix names them identically but for the
+ *  extension). */
+function sidecarStem(name: string): string {
+  return name.replace(/\.(nii(\.gz)?|json)$/i, "");
+}
+
+/** Read the classification-relevant fields from a dcm2niix BIDS JSON sidecar.
+ *  Any field may be absent (anonymised exports drop SeriesDescription); returns
+ *  an empty meta on parse failure so a bad sidecar never breaks ingest. */
+async function parseSidecar(file: File): Promise<DicomMeta> {
+  try {
+    const j = JSON.parse(await file.text());
+    return {
+      imageType: Array.isArray(j.ImageType) ? j.ImageType.map(String) : undefined,
+      seriesDescription:
+        typeof j.SeriesDescription === "string" ? j.SeriesDescription : undefined,
+      protocolName:
+        typeof j.ProtocolName === "string" ? j.ProtocolName : undefined,
+      echoTime: typeof j.EchoTime === "number" ? j.EchoTime : undefined,
+      echoNumber: typeof j.EchoNumber === "number" ? j.EchoNumber : undefined,
+      seriesNumber: typeof j.SeriesNumber === "number" ? j.SeriesNumber : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Stack dcm2niix's per-echo outputs into 4D. Files that share a series (same
  * `echoParts.key`) and have more than one echo are concatenated into one 4D
@@ -134,7 +170,10 @@ function echoParts(
  * preserves each echo's exact voxels and the shared geometry (see
  * `concatEchoesToNifti`), keeping every recompute input on one voxel grid.
  */
-export async function stackEchoes(files: File[]): Promise<File[]> {
+export async function stackEchoes(
+  files: File[],
+  sidecarByStem?: Map<string, DicomMeta>,
+): Promise<{ files: File[]; meta: Map<string, DicomMeta> }> {
   const groups = new Map<string, { echo: number; file: File }[]>();
   const passthrough: File[] = [];
   for (const f of files) {
@@ -148,27 +187,53 @@ export async function stackEchoes(files: File[]): Promise<File[]> {
     else groups.set(p.key, [{ echo: p.echo, file: f }]);
   }
 
-  const stacked: File[] = [];
+  const outFiles: File[] = [];
+  const meta = new Map<string, DicomMeta>();
+  // Attach the sidecar of `srcName` to the output `outName` (a 4D stack inherits
+  // echo 1's sidecar; the per-echo fields differ only in EchoTime/EchoNumber).
+  const attach = (outName: string, srcName: string) => {
+    const m = sidecarByStem?.get(sidecarStem(srcName));
+    if (m) meta.set(outName, m);
+  };
+
   for (const [key, members] of groups) {
     if (members.length === 1) {
       // Single echo (e.g. the combined filtered phase): keep it as-is.
-      stacked.push(members[0].file);
+      outFiles.push(members[0].file);
+      attach(members[0].file.name, members[0].file.name);
       continue;
     }
     members.sort((a, b) => a.echo - b.echo);
     const p = echoParts(members[0].file.name)!;
-    stacked.push(
-      await concatEchoesToNifti(members.map((m) => m.file), `${key}${p.ext}`),
+    const stackedFile = await concatEchoesToNifti(
+      members.map((m) => m.file),
+      `${key}${p.ext}`,
     );
+    outFiles.push(stackedFile);
+    attach(stackedFile.name, members[0].file.name); // echo 1's sidecar
   }
-  return [...stacked, ...passthrough];
+  for (const f of passthrough) {
+    outFiles.push(f);
+    attach(f.name, f.name);
+  }
+  return { files: outFiles, meta };
 }
 
 /**
- * Full DICOM -> NIfTI ingest: convert with dcm2niix-wasm, then stack per-echo
- * outputs into 4D. Returns NIfTI `File`s ready for the classifier.
+ * Full DICOM -> NIfTI ingest: convert with dcm2niix-wasm (with BIDS sidecars),
+ * then stack per-echo outputs into 4D. Returns the NIfTI `File`s plus a map of
+ * DICOM-header metadata keyed by NIfTI filename, for header-based classification.
  */
-export async function convertDicomFolder(files: File[]): Promise<File[]> {
+export async function convertDicomFolder(
+  files: File[],
+): Promise<{ files: File[]; meta: Map<string, DicomMeta> }> {
   const converted = await runDcm2niix(files);
-  return stackEchoes(converted);
+  const niftis = converted.filter((f) => /\.nii(\.gz)?$/i.test(f.name));
+  const sidecarByStem = new Map<string, DicomMeta>();
+  for (const f of converted) {
+    if (/\.json$/i.test(f.name)) {
+      sidecarByStem.set(sidecarStem(f.name), await parseSidecar(f));
+    }
+  }
+  return stackEchoes(niftis, sidecarByStem);
 }
