@@ -310,15 +310,22 @@ export function signalMask(mag: Float32Array, frac = 0.1): Float32Array {
 
 /** Median of the strictly-positive entries (subsampled), used for the tanh
  *  threshold. When `mask` is given, only voxels with `mask > 0` count, matching
- *  CLEAR-SWI's `median(phase[brainmask & phase>0])`. Falls back to 0 when there
- *  are none. */
-function medianPositive(phase: Float32Array, mask?: Float32Array): number {
+ *  CLEAR-SWI's `median(phase[brainmask & phase>0])`. `sign` multiplies each value
+ *  before the positivity test, so `sign = -1` yields the median over the
+ *  originally-*negative* phase (as the magnitude of the negated phase) - what the
+ *  `negativetanh` scaling needs, mirroring CLEAR-SWI's `swiphase = -swiphase`
+ *  before its median. Falls back to 0 when there are none. */
+function medianPositive(
+  phase: Float32Array,
+  mask?: Float32Array,
+  sign = 1,
+): number {
   const target = 50_000;
   const stride = Math.max(1, Math.floor(phase.length / target));
   const pos: number[] = [];
   for (let i = 0; i < phase.length; i += stride) {
     if (mask && !(mask[i] > 0)) continue;
-    const v = phase[i];
+    const v = sign * phase[i];
     if (v > 0 && Number.isFinite(v)) pos.push(v);
   }
   if (pos.length === 0) return 0;
@@ -361,7 +368,12 @@ export function phaseMask(
     out.fill(1);
     return out;
   }
-  const med = medianPositive(phase, signal) || 1e-6;
+  // CLEAR-SWI's negativetanh negates the phase before taking the tanh median
+  // (`swiphase = -swiphase`), so its scale `m` comes from the originally-negative
+  // values, not the positive phase. Sample the median with the matching sign; the
+  // negativetanh curve in the loop below is already the negated-phase tanh.
+  const medSign = type === "negativetanh" ? -1 : 1;
+  const med = medianPositive(phase, signal, medSign) || 1e-6;
   const m = (med * 10) / strength;
 
   for (let i = 0; i < phase.length; i++) {
@@ -372,7 +384,9 @@ export function phaseMask(
         v = (1 + Math.tanh(1 - x / m)) / 2;
         break;
       case "negativetanh":
-        // Mirror: emphasise negative phase instead of positive.
+        // tanh of the negated phase: (1 + tanh(1 - (-x)/m))/2, with m taken over
+        // the negative side (see medSign). Emphasises negative instead of
+        // positive phase.
         v = (1 + Math.tanh(1 + x / m)) / 2;
         break;
       case "positive":
