@@ -139,6 +139,12 @@
       crosshairColor: [1, 0, 0, 1],
       is3DCrosshairVisible: true,
       volumeIsNearestInterpolation: !smooth,
+      // Snap the crosshair to voxel centres. Without it NiiVue uses a continuous
+      // sub-voxel position, so on oblique / anisotropic acquisitions the shown
+      // slice flips between adjacent voxels as the crosshair crosses boundaries
+      // (the "jumping between two slices" / back-and-forth shift). Snapping steps
+      // cleanly one voxel at a time.
+      isSnapToVoxelCenters: true,
     });
 
     const onLocationChange = (event: CustomEvent<NiiVueLocation>) => {
