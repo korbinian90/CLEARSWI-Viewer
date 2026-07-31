@@ -139,6 +139,11 @@ export function combineEchoes(
  *  correction is applied. */
 const SENS_SIGNAL_FRACTION = 1e-3;
 
+/** Bound on the recovered sensitivity correction factor (and its reciprocal).
+ *  A receive-bias field is smooth and O(1); anything beyond this is the ratio
+ *  diverging where one magnitude approaches zero, not a real correction. */
+const SENS_FACTOR_LIMIT = 32;
+
 /**
  * Recover the per-voxel coil-sensitivity correction *factor* from the two
  * magnitudes ICE already exports, with no ICE changes. ICE divides a smooth
@@ -163,6 +168,22 @@ const SENS_SIGNAL_FRACTION = 1e-3;
  * its high quantile we leave the voxel uncorrected (factor 1). `echoCombined`
  * and `corrected` must share the per-echo magnitude's spatial grid; the caller
  * slices any stray 4th dimension off first.
+ *
+ * The ratio is then divided by its own in-signal median before use. That median
+ * IS the arbitrary global constant described above, and normalising it away fixes
+ * a real discontinuity: guarded (out-of-signal) voxels are assigned factor 1,
+ * which is only the neutral value if the in-signal factors are themselves ~1.
+ * With ICE's two series that roughly held. It does not hold for CLEAR-SWI.jl,
+ * whose `combined_mag` (~5e-4 on the reference fixture) and
+ * `sensitivity_corrected_mag` (~1) differ by the un-normalised `sensitivity`
+ * field, giving a raw factor of ~3e3 in-brain against 1 outside - a step of three
+ * orders of magnitude at the brain edge. After normalisation both sides are ~1.
+ *
+ * Only then is the (now scale-free) factor clamped to
+ * `[1/SENS_FACTOR_LIMIT, SENS_FACTOR_LIMIT]`, which catches the genuine
+ * divergence just above the signal floor where a large numerator meets a tiny
+ * denominator. A receive-bias correction is smooth and O(1) once normalised, so
+ * anything beyond this deliberately generous range is a blow-up, not a measurement.
  */
 export function sensitivityFactor(
   echoCombined: Float32Array,
@@ -173,8 +194,26 @@ export function sensitivityFactor(
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const c = echoCombined[i];
-    const f = c > floor ? corrected[i] / c : 1;
-    out[i] = Number.isFinite(f) ? f : 1;
+    const f = c > floor ? corrected[i] / c : NaN;
+    out[i] = Number.isFinite(f) ? f : NaN;
+  }
+
+  // Median of the in-signal ratios = the global scale between the two series.
+  // Sampled so this stays cheap on full-resolution volumes.
+  const stride = Math.max(1, Math.floor(n / 200_000));
+  const sample: number[] = [];
+  for (let i = 0; i < n; i += stride) {
+    if (Number.isFinite(out[i])) sample.push(out[i]);
+  }
+  sample.sort((a, b) => a - b);
+  const scale = sample.length ? sample[sample.length >> 1] : 1;
+  const norm = Number.isFinite(scale) && scale > 0 ? 1 / scale : 1;
+
+  for (let i = 0; i < n; i++) {
+    const f = out[i];
+    out[i] = Number.isFinite(f)
+      ? Math.min(SENS_FACTOR_LIMIT, Math.max(1 / SENS_FACTOR_LIMIT, f * norm))
+      : 1;
   }
   return out;
 }

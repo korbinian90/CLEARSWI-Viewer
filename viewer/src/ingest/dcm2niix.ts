@@ -143,8 +143,9 @@ function sidecarStem(name: string): string {
 
 /** Read the classification-relevant fields from a dcm2niix BIDS JSON sidecar.
  *  Any field may be absent (anonymised exports drop SeriesDescription); returns
- *  an empty meta on parse failure so a bad sidecar never breaks ingest. */
-async function parseSidecar(file: File): Promise<DicomMeta> {
+ *  an empty meta on parse failure so a bad sidecar never breaks ingest.
+ *  Exported for tests: this is the whole DICOM-header -> classifier boundary. */
+export async function parseSidecar(file: File): Promise<DicomMeta> {
   try {
     const j = JSON.parse(await file.text());
     return {
