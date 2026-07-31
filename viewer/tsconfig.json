@@ -11,7 +11,10 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["svelte"]
+    // `node` is here for the parity test only, which reads reference volumes off
+    // disk. Application code under src/ must stay browser-only: the build target
+    // is a single index.html opened from file://, where no node API exists.
+    "types": ["svelte", "node"]
   },
   "include": ["src/**/*.ts", "src/**/*.svelte"]
 }

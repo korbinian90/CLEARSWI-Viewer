@@ -9,6 +9,10 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
+    // Parity runs against multi-hundred-MB CLEAR-SWI.jl reference folders that
+    // live outside the repo. Kept out of the default run (and out of CI, where
+    // it would only ever skip); use `npm run test:parity`.
+    exclude: ["**/node_modules/**", "**/dist/**", "src/**/*.parity.test.ts"],
     coverage: {
       provider: "v8",
       include: ["src/ingest/**/*.ts", "src/processing/**/*.ts"],
