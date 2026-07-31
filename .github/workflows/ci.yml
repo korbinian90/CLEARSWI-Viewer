@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: viewer
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+
+      # `ci` (not `install`) so a package-lock that drifted from package.json
+      # fails here rather than silently rewriting itself.
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Svelte check
+        run: npm run check
+
+      # Enforces the coverage thresholds in vitest.config.ts, so a change that
+      # adds untested code fails rather than quietly lowering coverage.
+      - name: Test
+        run: npm run coverage
+
+      - name: Build
+        run: npm run build
+
+      # The product IS this one file: publishing it per run means any commit can
+      # be opened in a browser without a local toolchain.
+      - name: Upload the single-file viewer
+        uses: actions/upload-artifact@v4
+        with:
+          name: clearswi-viewer-${{ github.sha }}
+          path: viewer/dist/index.html
+          if-no-files-found: error

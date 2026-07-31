@@ -328,7 +328,9 @@
         niftiFiles = [...converted.files, ...niftiFiles];
       }
 
-      const classified = classify(niftiFiles, dicomMeta);
+      // `files` (not `niftiFiles`) as the provenance sample: CLEAR-SWI.jl's
+      // decisive marker is `settings_swi.txt`, which the NIfTI filter above drops.
+      const classified = classify(niftiFiles, dicomMeta, files);
       if (classified.length === 0) {
         throw new Error(
           "No NIfTI (.nii / .nii.gz) or DICOM (.dcm) files found in the folder.",

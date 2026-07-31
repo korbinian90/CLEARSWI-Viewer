@@ -73,7 +73,8 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "mip",
     defaultColormap: "gray",
     patterns: ["_clear_swi_mip"],
-    exact: ["mip", "clearswi_mip"],
+    // `mip_final` is CLEAR-SWI.jl's name, the counterpart of its `swi_final`.
+    exact: ["mip", "clearswi_mip", "swi_mip", "mip_final"],
     requirement: "Needs 3D / ≥8 slices",
   },
   {
@@ -83,6 +84,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "magnitude",
     defaultColormap: "gray",
     patterns: ["_clear_swi_mag"],
+    exact: ["swimag"],
   },
   {
     id: "clearswi_phasemask",
@@ -91,7 +93,13 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "mask",
     defaultColormap: "gray",
     patterns: ["_clear_swi_phasemask"],
-    exact: ["clear_swi_phase", "clearswi_phase", "phasemask", "phase_mask"],
+    exact: [
+      "clear_swi_phase",
+      "clearswi_phase",
+      "phasemask",
+      "phase_mask",
+      "swiphase",
+    ],
   },
   {
     // The pre-tanh, high-pass-filtered combined phase (ICE filtered-phase export,
@@ -114,7 +122,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "swi",
     defaultColormap: "gray",
     patterns: ["_clear_swi"],
-    exact: ["swi", "clearswi", "clear_swi"],
+    exact: ["swi", "clearswi", "clear_swi", "swi_final"],
   },
   {
     id: "echo_combined",
@@ -133,8 +141,40 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "magnitude",
     defaultColormap: "gray",
     patterns: ["_sensitivity_corrected_mag"],
-    exact: ["corrected_magnitude", "corrected_mag", "sensitivity_corrected"],
+    exact: [
+      "corrected_magnitude",
+      "corrected_mag",
+      "sensitivity_corrected",
+      // CLEAR-SWI.jl writes the bare stem, which the leading-underscore pattern
+      // above cannot match.
+      "sensitivity_corrected_mag",
+    ],
     recomputeInput: "correctedMag",
+  },
+  {
+    // CLEAR-SWI.jl `writesteps` only. The smooth coil-sensitivity (receive bias)
+    // field that is divided out of the echo-combined magnitude.
+    id: "sensitivity",
+    label: "Coil sensitivity field",
+    group: "CLEAR-SWI",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_sensitivity_field"],
+    exact: ["sensitivity", "sensitivity_field"],
+  },
+  {
+    // CLEAR-SWI.jl `writesteps` only: the brain mask the high-pass smoother and
+    // the tanh-scale median are confined to (`robustmask` of echo 1).
+    // NB `vq_mask` is a *different* file that ships alongside this one on the
+    // voxelquality builds, so it gets its own entry (see `voxelquality_mask`)
+    // rather than sharing this slot and hiding whichever loads second.
+    id: "phase_brain_mask",
+    label: "Brain mask (for phase)",
+    group: "CLEAR-SWI",
+    role: "mask",
+    defaultColormap: "gray",
+    patterns: [],
+    exact: ["maskforphase", "mask_for_phase", "brainmask", "mask"],
   },
 
   // ---- Coil combination (ASPIRE / VRC / storedPO) ------------------------
@@ -179,6 +219,31 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "hsv",
     patterns: [],
     requirement: "Siemens product recon (ImageType P)",
+  },
+  {
+    // The 4D per-echo inputs. ICE exports these as `_Aspire_M`/`_Aspire_P` (caught
+    // by `combined_mag`/`combined_phase` above); these bare stems are what a
+    // CLEAR-SWI.jl user drops next to a `writesteps` folder to switch the live
+    // recompute panel on, since `writesteps` itself never saves its own inputs.
+    id: "input_mag_echoes",
+    label: "Input magnitude (per echo)",
+    group: "Coil combination",
+    role: "magnitude",
+    defaultColormap: "gray",
+    patterns: [],
+    exact: ["aspirem", "aspire_m", "input_mag", "input_magnitude", "mag"],
+    requirement: "Drop the 4D input magnitude in to enable live recompute",
+    recomputeInput: "magnitude",
+  },
+  {
+    id: "input_phase_echoes",
+    label: "Input phase (per echo)",
+    group: "Coil combination",
+    role: "phase",
+    defaultColormap: "hsv",
+    patterns: [],
+    exact: ["aspirep", "aspire_p", "input_phase"],
+    recomputeInput: "phase",
   },
   {
     id: "qmetric",
@@ -229,6 +294,11 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "phase",
     defaultColormap: "hsv",
     patterns: ["_laplacianunwrapped"],
+    // CLEAR-SWI.jl's name for the same thing. It ships *alongside*
+    // `unwrappedphase` on the `:laplacianslice` path, where that file is the
+    // high-pass-filtered phase and this one is the raw unwrap, so the two must
+    // not share a slot.
+    exact: ["lapunwrapped"],
   },
   {
     id: "romeo_mask",
@@ -237,6 +307,54 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "mask",
     defaultColormap: "gray",
     patterns: ["_romeo_mask"],
+  },
+  {
+    // CLEAR-SWI.jl `writesteps`: the PER-ECHO unwrapped phase (4D). Deliberately
+    // NOT a recompute input - the tanh mask needs the echo-COMBINED field, which
+    // CLEAR-SWI.jl writes as `combinedphase`.
+    // Careful: on the `:laplacianslice` path `unwrappedphase` is actually the
+    // high-pass-FILTERED per-echo phase, and the raw unwrap is `lapunwrapped`.
+    // Either way it is per-echo, so neither feeds the mask.
+    id: "julia_unwrapped_phase",
+    label: "Unwrapped phase (per echo)",
+    group: "Phase / field maps",
+    role: "phase",
+    defaultColormap: "gray",
+    patterns: [],
+    exact: ["unwrappedphase", "unwrapped_phase"],
+  },
+  {
+    // CLEAR-SWI.jl `writesteps`: the PER-ECHO high-pass-filtered phase (4D), on
+    // the `:laplacian` path. Distinct from ICE's `_filtered_phase`, which is the
+    // filtered COMBINED phase and does feed the mask - hence a separate entry and
+    // no `recomputeInput` here.
+    id: "julia_filtered_phase_echoes",
+    label: "Filtered phase (per echo)",
+    group: "Phase / field maps",
+    role: "phase",
+    defaultColormap: "gray",
+    patterns: [],
+    exact: ["filteredphase"],
+  },
+  {
+    id: "voxelquality",
+    label: "Voxel quality (ROMEO)",
+    group: "Phase / field maps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_voxelquality"],
+    exact: ["vq", "voxelquality"],
+  },
+  {
+    // The thresholded `vq` map, used as the brain mask on the voxelquality
+    // builds. Ships next to `maskforphase`, hence its own entry.
+    id: "voxelquality_mask",
+    label: "Voxel-quality mask",
+    group: "Phase / field maps",
+    role: "mask",
+    defaultColormap: "gray",
+    patterns: ["_voxelquality_mask"],
+    exact: ["vq_mask", "vqmask"],
   },
 
   // ---- Quantitative maps (multi-echo, >=3 echoes) ------------------------
@@ -350,7 +468,43 @@ export function matchKind(stem: string): OutputKind | null {
     }
     order++;
   }
-  return best?.kind ?? null;
+  return best?.kind ?? matchTruncatedKind(norm);
+}
+
+/** Characters required after the leading `_` before a cut-short tail is trusted.
+ *  Four is enough to make a unique catalogue-pattern prefix meaningful without
+ *  letting `_m` or `_ro` guess. */
+const MIN_TRUNCATED_TAIL = 4;
+
+/**
+ * Last-resort match for a postfix that ICE's 64-character SeriesDescription limit
+ * cut short. `Research_…_NE8_G2` + `_LaplacianUnwrapped` exports as
+ * `Research_…_NE8_G2_Laplacia`, whose tail is a strict prefix of
+ * `_laplacianunwrapped` and matches nothing outright.
+ *
+ * Only reached when no pattern matched in full, so a real postfix can never lose
+ * to a guess. Tails are tried rightmost-first (the truncated postfix is at the
+ * end) and a tail that prefixes patterns from more than one kind is refused
+ * rather than guessed: `_clear_swi` prefixes `_clear_swi_mag`, `_clear_swi_mip`
+ * and `_clear_swi_phasemask`, and there is no way to tell which was intended.
+ */
+function matchTruncatedKind(norm: string): OutputKind | null {
+  for (let i = norm.length - 1; i >= 0; i--) {
+    if (norm[i] !== "_") continue;
+    const tail = norm.slice(i);
+    if (tail.length - 1 < MIN_TRUNCATED_TAIL) continue;
+    let hit: OutputKind | null = null;
+    for (const kind of OUTPUT_CATALOG) {
+      for (const p of kind.patterns) {
+        if (p.length > tail.length && p.startsWith(tail)) {
+          if (hit && hit !== kind) return null; // ambiguous - do not guess
+          hit = kind;
+        }
+      }
+    }
+    if (hit) return hit;
+  }
+  return null;
 }
 
 const BY_ID = new Map(OUTPUT_CATALOG.map((k) => [k.id, k]));
@@ -495,6 +649,66 @@ function protocolPrefix(
 }
 
 /**
+ * Stems that only CLEAR-SWI.jl's `writesteps` produces. ICE names every series
+ * with a protocol prefix plus a postfix (`…_Aspire_M`), so these bare stems never
+ * occur in an ICE export and their co-occurrence identifies a Julia folder.
+ */
+const JULIA_MARKER_STEMS = [
+  "swiphase",
+  "swimag",
+  "maskforphase",
+  "swi_final",
+  "combinedphase",
+  "sensitivity_corrected_mag",
+];
+
+/**
+ * Two stems mean *different things* in the two pipelines, so the recompute role
+ * cannot be read off the name alone. Provenance decides:
+ *
+ *   `combined_mag`   ICE `_Aspire_M` is the 4D PER-ECHO magnitude (the echo
+ *                    combination's input). CLEAR-SWI.jl's `combined_mag` is the
+ *                    3D ECHO-COMBINED magnitude (its output). Pairing it with
+ *                    `sensitivity_corrected_mag` is what recovers the
+ *                    sensitivity field, so in a Julia folder it is `echoCombined`.
+ *
+ *   `combinedphase`  ICE `_Aspire_P` is the raw WRAPPED combined phase, on which
+ *                    the tanh mask is meaningless (hence the "raw phase"
+ *                    warning). CLEAR-SWI.jl's `combinedphase` is the output of
+ *                    `getcombinedphase`, i.e. the UNWRAPPED, HIGH-PASS-FILTERED
+ *                    combined field that `createphasemask!` consumes. That is
+ *                    exactly the viewer's preferred `filteredPhase` input, so in
+ *                    a Julia folder it is promoted and the warning is suppressed.
+ *
+ * Keyed by normalized stem, not by catalogue id, so a 4D `aspireM.nii` dropped
+ * into a Julia folder keeps its own `magnitude` role.
+ */
+const JULIA_STEM_ROLE: Record<string, OutputKind["recomputeInput"]> = {
+  combined_mag: "echoCombined",
+  combined_magnitude: "echoCombined",
+  combinedphase: "filteredPhase",
+  combined_phase: "filteredPhase",
+};
+
+/**
+ * True when the selection looks like a CLEAR-SWI.jl `writesteps` folder. The
+ * `settings_swi.txt` that `saveconfiguration` writes is decisive; otherwise two
+ * or more Julia-only stems are required so a single oddly-named ICE file cannot
+ * flip a whole folder.
+ */
+export function detectJuliaWritesteps(files: File[]): boolean {
+  if (files.some((f) => normalize(f.name) === "settings_swi.txt")) return true;
+  const stems = new Set(
+    files
+      .filter((f) => isNifti(f.name))
+      .map((f) => normalize(stripNiftiSuffix(f.name))),
+  );
+  let hits = 0;
+  for (const s of JULIA_MARKER_STEMS) if (stems.has(s)) hits++;
+  return hits >= 2;
+}
+
+/**
  * Classify every NIfTI file in the selection. Non-NIfTI files are ignored.
  * `meta` (keyed by NIfTI filename) supplies DICOM-header classification for the
  * DICOM-ingest path; files without an entry fall back to filename matching.
@@ -515,6 +729,11 @@ function protocolPrefix(
 export function classify(
   files: File[],
   meta?: Map<string, DicomMeta>,
+  /** The user's raw selection, used only to sniff provenance. Defaults to
+   *  `files`; pass the unfiltered pick so `settings_swi.txt` is visible, since
+   *  `files` is NIfTI-only (and, on the DICOM path, converted rather than
+   *  picked). */
+  selection?: File[],
 ): ClassifiedOutput[] {
   const items = files
     .filter((f) => isNifti(f.name))
@@ -529,6 +748,14 @@ export function classify(
 
   const { value: protocol, fromHeader } = protocolPrefix(items);
   const exempt = (n: string) => !fromHeader && EXACT_NAMES.has(n);
+  // Provenance decides only the recompute *roles* below (see `JULIA_STEM_ROLE`).
+  // It deliberately does NOT gate the bare-protocol product-image rule: that rule
+  // is already inert on a writesteps folder, because `protocolPrefix` only ever
+  // proposes a candidate that other stems extend at an `_` boundary and that at
+  // least half the folder agrees on, and any bare catalogue name it did land on
+  // is exempt. The short Julia stems (`swi_final`, `swimag`, `swiphase`) never
+  // clear that bar, so no extra guard is needed.
+  const julia = detectJuliaWritesteps(selection ?? files);
 
   return items.map(({ file, stem, m, norm }) => {
     let kind: OutputKind | null;
@@ -540,6 +767,16 @@ export function classify(
       kind = m
         ? classifyWithMeta(m, stem, fromHeader ? protocol : "")
         : matchKind(stem);
+    }
+    // Re-point the two stems whose recompute role depends on which pipeline wrote
+    // the folder (see JULIA_STEM_ROLE). Copy rather than mutate: the catalogue
+    // entry is shared across files, and the id is preserved so lookups by id and
+    // the grouped UI are unaffected.
+    if (julia && kind) {
+      const role = JULIA_STEM_ROLE[normalize(stem)];
+      if (role && role !== kind.recomputeInput) {
+        kind = { ...kind, recomputeInput: role };
+      }
     }
     return { file, stem, kind };
   });
