@@ -21,7 +21,10 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Vite 8 needs ^20.19 || >=22.12. Pinning the major to 24 matches the
+          # local toolchain and does not depend on the floating `22` alias
+          # staying above 22.12.
+          node-version: 24
           cache: npm
           cache-dependency-path: viewer/package-lock.json
 
