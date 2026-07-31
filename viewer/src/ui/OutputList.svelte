@@ -1,9 +1,17 @@
 <script lang="ts">
-  // Left-panel list of CLEAR-SWI outputs. Renders the full known catalogue
-  // grouped by section: outputs present in the loaded folder are clickable
-  // (click to display), outputs that are absent are greyed out with a hint
-  // explaining which acquisition they need. NIfTI files that matched no known
-  // postfix are listed under "Other".
+  // Left-panel list of CLEAR-SWI outputs. Renders the full known catalogue:
+  // outputs present in the loaded folder are clickable (click to display),
+  // outputs that are absent are greyed out with a hint explaining which
+  // acquisition they need. NIfTI files that matched no known postfix are listed
+  // under "Other".
+  //
+  // The SWI itself is what nearly every session is opened for, so it is lifted
+  // out of its group and pinned at the top as a single always-visible row. The
+  // rest are grouped into sections that start collapsed: the full catalogue runs
+  // to ~30 entries, and showing it expanded pushed the recompute controls and
+  // the ROI stats off the bottom of the panel. A collapsed header still carries
+  // the count of what is present, so nothing has to be opened to see whether a
+  // group holds anything.
   import type { OutputKind, ClassifiedOutput } from "../ingest/classify";
 
   let {
@@ -23,15 +31,69 @@
     selectedKey: string | null;
   } = $props();
 
+  /** The one output pinned above the groups rather than listed inside one. */
+  const FEATURED_ID = "clearswi";
+  const OTHER_GROUP = "Other";
+
+  const featured = $derived(catalog.find((k) => k.id === FEATURED_ID) ?? null);
+
   function kindsInGroup(group: string): OutputKind[] {
-    return catalog.filter((k) => k.group === group);
+    return catalog.filter((k) => k.group === group && k.id !== FEATURED_ID);
   }
+
+  /** Groups that still have entries once the featured output is lifted out. */
+  const shownGroups = $derived(groups.filter((g) => kindsInGroup(g).length > 0));
+
+  /** Open/closed per group. Absent = closed, so every group starts collapsed. */
+  let openGroups = $state<Record<string, boolean>>({});
+
+  function presentCount(group: string): number {
+    return kindsInGroup(group).filter((k) => presentIds.has(k.id)).length;
+  }
+
+  /** The group a key lives in, so a selection made outside this list (the
+   *  default selection after a folder loads) is never hidden inside a collapsed
+   *  section. Only reveals; collapsing afterwards still sticks. */
+  function groupOf(key: string | null): string | null {
+    if (!key) return null;
+    if (key.startsWith("other:")) return OTHER_GROUP;
+    if (key === FEATURED_ID) return null;
+    return catalog.find((k) => k.id === key)?.group ?? null;
+  }
+
+  $effect(() => {
+    const g = groupOf(selectedKey);
+    if (g && !openGroups[g]) openGroups[g] = true;
+  });
 </script>
 
 <div class="output-list">
-  {#each groups as group}
-    <section>
-      <h3>{group}</h3>
+  {#if featured}
+    {@const present = presentIds.has(featured.id)}
+    <button
+      type="button"
+      class="row featured"
+      class:active={selectedKey === featured.id}
+      class:absent={!present}
+      disabled={!present}
+      onclick={() => (selectedKey = featured.id)}
+      title={present
+        ? "Display this output"
+        : featured.requirement ?? "Not present in this folder"}
+    >
+      <span class="dot" data-role={featured.role}></span>
+      <span class="label">{featured.label}</span>
+    </button>
+  {/if}
+
+  {#each shownGroups as group}
+    {@const n = presentCount(group)}
+    <details class="group" bind:open={openGroups[group]}>
+      <summary>
+        <span class="chevron" aria-hidden="true">▸</span>
+        <span class="group-name">{group}</span>
+        <span class="count" class:none={n === 0}>{n}</span>
+      </summary>
       <ul>
         {#each kindsInGroup(group) as kind}
           {@const present = presentIds.has(kind.id)}
@@ -54,12 +116,16 @@
           </li>
         {/each}
       </ul>
-    </section>
+    </details>
   {/each}
 
   {#if unmatched.length > 0}
-    <section>
-      <h3>Other</h3>
+    <details class="group" bind:open={openGroups[OTHER_GROUP]}>
+      <summary>
+        <span class="chevron" aria-hidden="true">▸</span>
+        <span class="group-name">{OTHER_GROUP}</span>
+        <span class="count">{unmatched.length}</span>
+      </summary>
       <ul>
         {#each unmatched as item}
           {@const key = `other:${item.stem}`}
@@ -77,7 +143,7 @@
           </li>
         {/each}
       </ul>
-    </section>
+    </details>
   {/if}
 </div>
 
@@ -85,15 +151,74 @@
   .output-list {
     font-size: 0.85rem;
   }
-  section {
-    margin-bottom: 0.9rem;
+  .group {
+    margin-bottom: 0.25rem;
   }
-  h3 {
-    margin: 0 0 0.35rem;
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+    padding: 0.22rem 0.3rem;
+    border-radius: 4px;
     font-size: 0.72rem;
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: #8ab4f8;
+    user-select: none;
+    list-style: none; /* hide the native marker; the chevron below replaces it */
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary:hover {
+    background: #202024;
+  }
+  summary:focus-visible {
+    outline: 1px solid #5a86c2;
+    outline-offset: 1px;
+  }
+  .chevron {
+    flex: 0 0 auto;
+    font-size: 0.65rem;
+    color: #6a7a90;
+    transition: transform 0.12s ease;
+  }
+  .group[open] .chevron {
+    transform: rotate(90deg);
+  }
+  .group-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* How many of the group's outputs the loaded folder actually has, so a
+     collapsed group still says whether it is worth opening. */
+  .count {
+    flex: 0 0 auto;
+    font-size: 0.66rem;
+    letter-spacing: 0;
+    color: #9aa7b8;
+    background: #23232a;
+    border-radius: 999px;
+    padding: 0.02rem 0.34rem;
+    min-width: 1.1em;
+    text-align: center;
+  }
+  .count.none {
+    color: #55555e;
+    background: #1c1c20;
+  }
+  .group > ul {
+    margin: 0.15rem 0 0.5rem;
+  }
+  /* The SWI itself: pinned above the groups, so give it a little more presence
+     than a row inside one. */
+  .featured {
+    margin-bottom: 0.55rem;
+    padding: 0.42rem 0.5rem;
+    font-weight: 600;
   }
   ul {
     list-style: none;
