@@ -24,8 +24,9 @@ export default defineConfig({
     // file:// protocol with no network access.
     assetsInlineLimit: 100_000_000,
     cssCodeSplit: false,
-    rollupOptions: {
-      output: { inlineDynamicImports: true },
-    },
+    // No `inlineDynamicImports` here: under Vite 8 (rolldown) it is ignored and
+    // warns, because vite-plugin-singlefile already sets `codeSplitting: false`,
+    // which subsumes it. Dropping it changes nothing in the output - `dist/`
+    // is still exactly one index.html.
   },
 });
