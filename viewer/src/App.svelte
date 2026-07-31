@@ -15,13 +15,12 @@
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, {
     type PickedLocation,
-    type VolumeData,
     type ViewMode,
   } from "./ui/BrainView.svelte";
   import OutputList from "./ui/OutputList.svelte";
   import ParamPanel from "./ui/ParamPanel.svelte";
-  import RoiStats, { type Roi } from "./ui/RoiStats.svelte";
   import VersionBadge from "./ui/VersionBadge.svelte";
+  import { formatVoxelValue } from "./ui/format";
 
   // ---- ingestion state -----------------------------------------------------
   let folderName = $state<string | null>(null);
@@ -61,23 +60,10 @@
     { value: "render", label: "3D render" },
   ];
 
-  let roi = $state<Roi>({
-    enabled: false,
-    x0: 0,
-    x1: 0,
-    y0: 0,
-    y1: 0,
-    z0: 0,
-    z1: 0,
-  });
-
-  // What BrainView renders, plus the parsed 3D data behind it (for ROI stats).
+  // What BrainView renders.
   let activeFile = $state<File | null>(null);
   let activeName = $state("");
   let activeDefaultColormap = $state("gray");
-  // Voxels of the displayed volume, reported by BrainView (read back from
-  // NiiVue's own parse) for ROI stats - we never re-parse the file ourselves.
-  let activeVolume = $state<VolumeData | null>(null);
 
   const effectiveColormap = $derived(colormapOverride || activeDefaultColormap);
 
@@ -285,14 +271,12 @@
     outputs = [];
     selectedKey = null;
     activeFile = null;
-    activeVolume = null;
     teardownWorker();
     preparing = false;
     computing = false;
     recomputed = null;
     openPanel = "load";
     location = null;
-    roi = { enabled: false, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
     decompressedCache.clear();
     const token = ++preloadToken; // cancels any in-flight preload
     error = null;
@@ -411,8 +395,6 @@
   });
 
   // Resolve the active display volume (recomputed result or a loaded output).
-  // The voxels behind it (for ROI stats) are reported by BrainView once NiiVue
-  // has parsed the volume - we no longer parse the file a second time here.
   $effect(() => {
     if (viewRecomputed && recomputed) {
       activeFile = recomputed.file;
@@ -565,15 +547,42 @@
           autoscale={viewRecomputed && recomputed !== null}
           onColormaps={(names) => (availableColormaps = [...names].sort())}
           onLocation={(loc) => (location = loc)}
-          onVolumeData={(v) => (activeVolume = v)}
         />
       </div>
     </main>
   </div>
 
-  <!-- BOTTOM: ROI stats ---------------------------------------------------- -->
-  <section class="roibar">
-    <RoiStats volume={activeVolume} {location} bind:roi />
+  <!-- BOTTOM: value at the crosshair --------------------------------------- -->
+  <section class="statusbar">
+    {#if location}
+      <span class="stat">
+        <span class="k">value</span>
+        <span class="v big">{formatVoxelValue(location.value)}</span>
+      </span>
+      <span class="stat">
+        <span class="k">voxel</span>
+        <span class="v"
+          >{location.voxel[0]}, {location.voxel[1]}, {location.voxel[2]}</span
+        >
+      </span>
+      <span class="stat">
+        <span class="k">mm</span>
+        <span class="v">
+          {location.mm[0].toFixed(1)}, {location.mm[1].toFixed(1)}, {location.mm[2].toFixed(
+            1,
+          )}
+        </span>
+      </span>
+      {#if activeName}
+        <span class="stat vol"><span class="v">{activeName}</span></span>
+      {/if}
+    {:else}
+      <span class="hint">
+        {activeFile
+          ? "Click in the image to read the voxel value."
+          : "No volume loaded."}
+      </span>
+    {/if}
   </section>
 </div>
 
@@ -764,10 +773,56 @@
     }
   }
 
-  .roibar {
+  /* Single-line readout of the voxel under the crosshair. Deliberately shallow:
+     it replaced a multi-row ROI panel, and the point was to give that vertical
+     space back to the image. */
+  .statusbar {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 1.4rem;
     background: #1a1a1a;
     border-radius: 8px;
-    padding: 0.7rem 0.85rem;
-    margin-top: 1rem;
+    padding: 0.42rem 0.85rem;
+    margin-top: 0.6rem;
+    font-size: 0.82rem;
+  }
+  .stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+  .stat .k {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #8ab4f8;
+  }
+  .stat .v {
+    color: #ddd;
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .stat .v.big {
+    font-size: 1.02rem;
+    color: #fff;
+    font-weight: 600;
+  }
+  .stat.vol {
+    flex: 1;
+    justify-content: flex-end;
+    overflow: hidden;
+  }
+  .stat.vol .v {
+    color: #777;
+    font-size: 0.74rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .statusbar .hint {
+    color: #777;
+    font-style: italic;
   }
 </style>

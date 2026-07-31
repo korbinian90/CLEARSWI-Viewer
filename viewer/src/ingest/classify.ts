@@ -69,7 +69,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   {
     id: "clearswi_mip",
     label: "CLEAR-SWI mIP",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "mip",
     defaultColormap: "gray",
     patterns: ["_clear_swi_mip"],
@@ -80,7 +80,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   {
     id: "clearswi_mag",
     label: "CLEAR-SWI magnitude",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "magnitude",
     defaultColormap: "gray",
     patterns: ["_clear_swi_mag"],
@@ -89,7 +89,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   {
     id: "clearswi_phasemask",
     label: "CLEAR-SWI phase mask",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "mask",
     defaultColormap: "gray",
     patterns: ["_clear_swi_phasemask"],
@@ -107,7 +107,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     // recompute. Must precede `clearswi` since its name contains `_clear_swi`.
     id: "clearswi_filtered_phase",
     label: "CLEAR-SWI filtered phase",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "phase",
     defaultColormap: "gray",
     patterns: ["_filtered_phase"],
@@ -118,7 +118,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   {
     id: "clearswi",
     label: "CLEAR-SWI",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "swi",
     defaultColormap: "gray",
     patterns: ["_clear_swi"],
@@ -127,7 +127,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   {
     id: "echo_combined",
     label: "Echo-combined magnitude",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "magnitude",
     defaultColormap: "gray",
     patterns: ["_echocombined"],
@@ -137,7 +137,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   {
     id: "sensitivity_corrected_mag",
     label: "Sensitivity-corrected magnitude",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "magnitude",
     defaultColormap: "gray",
     patterns: ["_sensitivity_corrected_mag"],
@@ -156,7 +156,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     // field that is divided out of the echo-combined magnitude.
     id: "sensitivity",
     label: "Coil sensitivity field",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "quantitative",
     defaultColormap: "viridis",
     patterns: ["_sensitivity_field"],
@@ -170,7 +170,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     // rather than sharing this slot and hiding whichever loads second.
     id: "phase_brain_mask",
     label: "Brain mask (for phase)",
-    group: "CLEAR-SWI",
+    group: "CLEAR-SWI steps",
     role: "mask",
     defaultColormap: "gray",
     patterns: [],

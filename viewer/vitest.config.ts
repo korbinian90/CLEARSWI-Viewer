@@ -15,7 +15,10 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "**/dist/**", "src/**/*.parity.test.ts"],
     coverage: {
       provider: "v8",
-      include: ["src/ingest/**/*.ts", "src/processing/**/*.ts"],
+      // Plain-TypeScript modules only. `.svelte` components are not covered:
+      // there is no DOM test environment, and the components are deliberately
+      // thin over the logic in these directories.
+      include: ["src/ingest/**/*.ts", "src/processing/**/*.ts", "src/ui/**/*.ts"],
       exclude: [
         // Vendored dcm2niix wasm glue - generated third-party code, and the
         // worker/wasm pair cannot run under the node test environment anyway.

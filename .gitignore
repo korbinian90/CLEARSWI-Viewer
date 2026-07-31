@@ -15,3 +15,6 @@ Thumbs.db
 
 # Local test data (never commit)
 testdata/
+
+# Claude Code scratch worktrees (each is its own git checkout)
+.claude/worktrees/

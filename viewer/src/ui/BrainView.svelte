@@ -31,17 +31,6 @@
     render: 4,
   };
 
-  /** Voxels of the loaded volume, read back from NiiVue (no extra parse) so
-   *  ROI stats reuse NiiVue's own parse. `img` is the raw typed array in NIfTI
-   *  voxel order; physical value = img[i] * slope + inter. */
-  export interface VolumeData {
-    img: ArrayLike<number>;
-    dims: [number, number, number];
-    nVox3D: number;
-    slope: number;
-    inter: number;
-  }
-
   let {
     volume = null,
     volumeName = "",
@@ -51,7 +40,6 @@
     autoscale = false,
     onColormaps = undefined,
     onLocation = undefined,
-    onVolumeData = undefined,
   }: {
     /** NIfTI File to display as the base volume (loaded output or recomputed). */
     volume: File | null;
@@ -66,36 +54,12 @@
     autoscale?: boolean;
     onColormaps?: (names: string[]) => void;
     onLocation?: (loc: PickedLocation) => void;
-    /** Reports the loaded volume's voxels (for ROI stats), or null when cleared. */
-    onVolumeData?: (data: VolumeData | null) => void;
   } = $props();
 
   let canvas: HTMLCanvasElement;
   let nv: InstanceType<typeof NiiVueGPU> | null = null;
   let ready = $state(false);
   let loadedVolume: File | null = null;
-
-  // Hand the base volume's voxels (already parsed by NiiVue) to the parent for
-  // ROI stats, so we never re-parse the file ourselves.
-  function reportVolumeData() {
-    const v = nv?.volumes[0];
-    if (!v || !v.img) {
-      onVolumeData?.(null);
-      return;
-    }
-    const d = v.dims;
-    const dims: [number, number, number] = [d[1] || 1, d[2] || 1, d[3] || 1];
-    const slope = v.hdr.scl_slope || 0;
-    const inter = v.hdr.scl_inter || 0;
-    const scaled = slope !== 0 && (slope !== 1 || inter !== 0);
-    onVolumeData?.({
-      img: v.img,
-      dims,
-      nVox3D: v.nVox3D ?? dims[0] * dims[1] * dims[2],
-      slope: scaled ? slope : 1,
-      inter: scaled ? inter : 0,
-    });
-  }
 
   // Re-window the displayed volume to a robust 2nd–98th-percentile intensity
   // range (subsampled), then refresh. This is the auto-window NiiVue applies to
@@ -183,7 +147,6 @@
     if (volume === loadedVolume) return;
     if (!volume) {
       loadedVolume = null;
-      onVolumeData?.(null);
       return;
     }
     const reloaded = volume;
@@ -192,7 +155,6 @@
       .then(() => {
         loadedVolume = reloaded;
         if (autoscale) autoscaleWindow();
-        reportVolumeData();
         // Re-assert the view in case loadVolumes reset the slice type.
         applyView(view);
       })
