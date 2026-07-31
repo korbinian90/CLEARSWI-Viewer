@@ -397,11 +397,30 @@ function classifyByImageType(it: string[]): OutputKind | null {
  *     "CLEAR-SWI" - rewrite it to the product image.
  *   - Fills gaps: when the name matches nothing (anonymised SeriesDescription,
  *     numeric filenames), ImageType supplies the coarse role.
+ *
+ * `protocol` (normalized, from the header - see `protocolPrefix`) is stripped
+ * off the front of the name before matching, leaving just the output's own
+ * postfix. `matchKind`'s rightmost-wins rule already handles a keyword repeated
+ * in the prefix *when the postfix survives*, but on a long protocol ICE truncates
+ * the SeriesDescription to the 64-character DICOM LO limit and the postfix is
+ * what gets cut: `…_CLEAR-SWI_v3_…_NE8_G2_LaplacianUnwrapped` arrives as
+ * `…_NE8_G2_Laplacia`, whose only catalogue hit is the `CLEAR-SWI` sitting in the
+ * protocol. Stripping the protocol leaves `_laplacia`, which matches nothing -
+ * unlabelled, but no longer squatting on the SWI's slot.
  */
-export function classifyWithMeta(meta: DicomMeta, stem: string): OutputKind | null {
+export function classifyWithMeta(
+  meta: DicomMeta,
+  stem: string,
+  protocol = "",
+): OutputKind | null {
   const it = meta.imageType ?? [];
   const desc = (meta.seriesDescription ?? "").trim();
-  const byName = (desc && matchKind(desc)) || matchKind(stem);
+  // Strip only at an `_` boundary, matching how catalogue postfixes are written.
+  const trim = (s: string) => {
+    const n = normalize(s);
+    return protocol && n.startsWith(protocol + "_") ? n.slice(protocol.length) : n;
+  };
+  const byName = (desc && matchKind(trim(desc))) || matchKind(trim(stem));
   const byType = it.length ? classifyByImageType(it) : null;
 
   // When the name resolves to the generic SWI but ImageType *positively*
@@ -421,21 +440,58 @@ export function classifyWithMeta(meta: DicomMeta, stem: string): OutputKind | nu
   return byName ?? byType;
 }
 
+/** Every `exact` catalogue name, for the bare-protocol guard below. */
+const EXACT_NAMES = new Set(OUTPUT_CATALOG.flatMap((k) => k.exact ?? []));
+
 /**
- * Longest common prefix of the normalized names (the shared protocol prefix,
- * e.g. `clear_swi` when every series is `CLEAR-SWI[_…]`). "" when there is no
- * shared prefix or fewer than two names. Used to spot the bare-protocol series.
+ * The folder's protocol string (e.g. `bipolar_..._clear_swi_v3`), normalized -
+ * the name the bare-protocol product series carries and every real output
+ * extends with an `_<postfix>`. "" when it cannot be determined.
+ *
+ * DICOM `ProtocolName` (0018,1030) first: it *is* the protocol string, every
+ * series of the export carries it, and unlike a computed prefix it survives ICE
+ * truncating a long SeriesDescription to the 64-character DICOM LO limit. That
+ * truncation is not hypothetical - on a `bipolar_…_CLEAR-SWI_v3` protocol the
+ * sensitivity-corrected magnitude comes out as
+ * `bipolar_…_CLEAR-SW_sensitivity_corrected_mag` (the `I_v3` eaten to fit), so a
+ * longest-common-prefix over the series names collapses to `…_clear_sw`, matches
+ * no series, and the product magnitude is left to be mislabelled the SWI.
+ *
+ * Fallback for a plain-NIfTI folder with no sidecars: the name that the most
+ * other names extend at an `_` boundary (and at least half of them do). The
+ * boundary requirement stops a short numeric stem from "prefixing" its longer
+ * siblings. `fromHeader` reports which of the two produced the answer - the
+ * guesses the fallback makes need a safety net the header does not (see
+ * `classify`).
  */
-function commonPrefix(norms: string[]): string {
-  if (norms.length < 2) return "";
-  let p = norms[0];
-  for (let i = 1; i < norms.length && p; i++) {
-    const n = norms[i];
-    let j = 0;
-    while (j < p.length && j < n.length && p[j] === n[j]) j++;
-    p = p.slice(0, j);
+function protocolPrefix(
+  items: { norm: string; m?: DicomMeta }[],
+): { value: string; fromHeader: boolean } {
+  const none = { value: "", fromHeader: false };
+  if (items.length < 2) return none;
+
+  const counts = new Map<string, number>();
+  for (const { m } of items) {
+    const p = normalize((m?.protocolName ?? "").trim());
+    if (p) counts.set(p, (counts.get(p) ?? 0) + 1);
   }
-  return p;
+  let top = "";
+  let topN = 0;
+  for (const [p, n] of counts) {
+    if (n > topN) [top, topN] = [p, n];
+  }
+  if (topN * 2 >= items.length) return { value: top, fromHeader: true };
+
+  let best = "";
+  let bestN = 0;
+  for (const cand of new Set(items.map((i) => i.norm))) {
+    if (!cand) continue;
+    const n = items.filter((i) => i.norm.startsWith(cand + "_")).length;
+    if (n > bestN || (n === bestN && n > 0 && cand.length < best.length)) {
+      [best, bestN] = [cand, n];
+    }
+  }
+  return bestN * 2 >= items.length ? { value: best, fromHeader: false } : none;
 }
 
 /**
@@ -447,8 +503,14 @@ function commonPrefix(norms: string[]): string {
  * protocol (e.g. `CLEAR-SWI`) that every CLEAR-SWI output extends
  * (`CLEAR-SWI_Aspire_M`, `CLEAR-SWI_CLEAR-SWI`, …). It collides with the SWI by
  * both filename and (when ImageType is just `M`) header, so we identify it as
- * the series whose name equals the folder's common prefix and label it from the
- * M/P role - the SWI keeps its `_CLEAR-SWI` postfix and stays distinct.
+ * the series whose name equals the folder's protocol (see `protocolPrefix`) and
+ * label it from the M/P role - the SWI keeps its `_CLEAR-SWI` postfix and stays
+ * distinct. When the protocol was only *guessed* from the name shapes (no DICOM
+ * header to read it from), CLEAR-SWI.jl's bare output names (`swi`, `aspire`, …)
+ * are exempt: `swi.nii` alongside `swi_mag.nii` is a real output that merely
+ * happens to prefix its sibling. A header-supplied protocol needs no such
+ * exemption - a Siemens protocol really can be called `CLEAR-SWI`, and then the
+ * series named exactly that is the product image, not the SWI.
  */
 export function classify(
   files: File[],
@@ -465,16 +527,19 @@ export function classify(
       return { file, stem, m, norm };
     });
 
-  const protocol = commonPrefix(items.map((i) => i.norm));
+  const { value: protocol, fromHeader } = protocolPrefix(items);
+  const exempt = (n: string) => !fromHeader && EXACT_NAMES.has(n);
 
   return items.map(({ file, stem, m, norm }) => {
     let kind: OutputKind | null;
-    if (protocol && norm === protocol) {
+    if (protocol && norm === protocol && !exempt(norm)) {
       // Bare-protocol series = the Siemens product image (mag unless ImageType P).
       const isPhase = (m?.imageType ?? []).some((s) => s.toUpperCase() === "P");
       kind = kindById(isPhase ? "product_phase" : "product_mag");
     } else {
-      kind = m ? classifyWithMeta(m, stem) : matchKind(stem);
+      kind = m
+        ? classifyWithMeta(m, stem, fromHeader ? protocol : "")
+        : matchKind(stem);
     }
     return { file, stem, kind };
   });
