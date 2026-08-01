@@ -59,7 +59,16 @@ export interface OutputKind {
     | "phase"
     | "filteredPhase"
     | "echoCombined"
-    | "correctedMag";
+    | "correctedMag"
+    // The production phase-mask set. These four
+    // carry the products of the recon's SPATIAL stages, which the viewer is not
+    // allowed to recompute: the ROMEO voxelquality and its two thresholds, and
+    // the soft-relaxation weight. With them the viewer reproduces the shipped
+    // phase mask exactly instead of approximating its scale from the magnitude.
+    | "voxelQuality"
+    | "estimatorMask"
+    | "displayMask"
+    | "relaxWeight";
 }
 
 // Order matters: longer / more specific postfixes come before the prefixes
@@ -114,6 +123,24 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     exact: ["filtered_phase", "clear_swi_filtered_phase"],
     requirement: "Needs the filtered-phase export",
     recomputeInput: "filteredPhase",
+  },
+  {
+    // ICE relaxation-weight export. The soft-relaxation weight `w`, in exactly the state the
+    // recon's own blend consumes (after the clustering gate, the outside-mask
+    // override, the smoothing and the clamp), scaled by a fixed 4095 with the
+    // matching RescaleSlope. `w == 1` everywhere means "no relaxation applied" -
+    // the series is emitted unconditionally so that "off" is distinguishable
+    // from "not exported". Must precede `clearswi` (its name contains
+    // `_clear_swi`).
+    id: "clearswi_relaxation_weight",
+    label: "CLEAR-SWI relaxation weight",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_clear_swi_relaxation_weight", "_relaxation_weight"],
+    exact: ["relaxation_weight", "relaxweight", "vq_soft_weight"],
+    requirement: "Needs the relaxation-weight export (ICE only)",
+    recomputeInput: "relaxWeight",
   },
   {
     id: "clearswi",
@@ -301,12 +328,32 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     exact: ["lapunwrapped"],
   },
   {
+    // ICE estimator-mask export / Julia `estimator_mask`: voxelquality > 0.40, the mask the
+    // tanh scale is measured over. Distinct from the 0.15 display mask below and
+    // NOT interchangeable with it - measuring the scale over the display mask
+    // moves `m` substantially. Listed before `romeo_mask` so the
+    // longer, more specific postfix is preferred.
+    id: "romeo_estimator_mask",
+    label: "ROMEO estimator mask (0.40)",
+    group: "Phase / field maps",
+    role: "mask",
+    defaultColormap: "gray",
+    patterns: ["_romeo_estimator_mask", "_estimator_mask"],
+    exact: ["estimator_mask", "estimatormask"],
+    requirement: "Needs the estimator-mask export",
+    recomputeInput: "estimatorMask",
+  },
+  {
+    // ICE display-mask option (on by default): voxelquality > 0.15, the DISPLAY mask.
+    // Outside it the phase mask is forced to the neutral 1.0 so out-of-brain
+    // phase cannot modulate the SWI background.
     id: "romeo_mask",
-    label: "ROMEO mask",
+    label: "ROMEO mask (display, 0.15)",
     group: "Phase / field maps",
     role: "mask",
     defaultColormap: "gray",
     patterns: ["_romeo_mask"],
+    recomputeInput: "displayMask",
   },
   {
     // CLEAR-SWI.jl `writesteps`: the PER-ECHO unwrapped phase (4D). Deliberately
@@ -337,6 +384,9 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     exact: ["filteredphase"],
   },
   {
+    // ICE voxelquality export / Julia `voxelquality`. The RAW (unsmoothed, unthresholded)
+    // ROMEO voxelquality, which is the weight of the tanh scale's weighted median
+    // - deliberately not the relaxation's phase-trust weight.
     id: "voxelquality",
     label: "Voxel quality (ROMEO)",
     group: "Phase / field maps",
@@ -344,6 +394,8 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "viridis",
     patterns: ["_voxelquality"],
     exact: ["vq", "voxelquality"],
+    requirement: "Needs the voxelquality export",
+    recomputeInput: "voxelQuality",
   },
   {
     // The thresholded `vq` map, used as the brain mask on the voxelquality
@@ -688,7 +740,42 @@ const JULIA_STEM_ROLE: Record<string, OutputKind["recomputeInput"]> = {
   combined_magnitude: "echoCombined",
   combinedphase: "filteredPhase",
   combined_phase: "filteredPhase",
+  // CLEAR-SWI.jl thresholds the voxelquality ONCE, at 0.40, and uses the result
+  // in both mask roles. Its `vq_mask` is therefore ICE's estimator
+  // mask; there is no separate 0.15 display mask on that side.
+  vq_mask: "estimatorMask",
+  vqmask: "estimatorMask",
+  estimator_mask: "estimatorMask",
 };
+
+/**
+ * Read the phase scaling strength out of a CLEAR-SWI.jl `settings_swi.txt`.
+ *
+ * The strength is the one input to the phase mask that is not carried by the
+ * voxels, and defaulting it rescales the tanh (a protocol's strength can be far
+ * from ICE's own default of 40, which changes the contrast severalfold). On the
+ * Julia side `saveconfiguration` writes it out, so it can simply be read.
+ *
+ * Two layouts are in the wild - `saveconfiguration`'s `key: value` and the
+ * parity harness's annotated `key = 1.5   (ICE scaling strength = 15)` - so both separators
+ * are accepted and the first number after them is taken. The value returned is
+ * in JULIA units (ICE's over ten); the annotation, when present, is ignored
+ * rather than trusted, since only the leading number is the setting itself.
+ */
+export async function readJuliaStrength(files: File[]): Promise<number | null> {
+  const f = files.find((x) => normalize(x.name) === "settings_swi.txt");
+  if (!f) return null;
+  let text: string;
+  try {
+    text = await f.text();
+  } catch {
+    return null;
+  }
+  const m = /phase_scaling_strength\s*[:=]\s*(-?\d+(?:\.\d+)?)/i.exec(text);
+  if (!m) return null;
+  const v = Number(m[1]);
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
 
 /**
  * True when the selection looks like a CLEAR-SWI.jl `writesteps` folder. The

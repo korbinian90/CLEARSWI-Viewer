@@ -281,6 +281,56 @@ describe("classify: ICE DICOM export", () => {
     expect(byStem.get(`${PROTOCOL}_Uncorrected_Phase`)).toBe("uncorrected_phase");
   });
 
+  it("gives each production-set series its own kind and recompute role", () => {
+    // The four volumes that turn the phase-mask recompute from an approximation
+    // into a reproduction. `_Romeo_Estimator_Mask` must not fall
+    // into `romeo_mask`'s slot - they are the 0.40 and 0.15 thresholds and are
+    // not interchangeable - and `_CLEAR-SWI_relaxation_weight` must not be
+    // swallowed by the `_CLEAR-SWI` postfix sitting inside it.
+    const stems = [
+      `${PROTOCOL}_Romeo_VoxelQuality`,
+      `${PROTOCOL}_Romeo_Estimator_Mask`,
+      `${PROTOCOL}_Romeo_Mask`,
+      `${PROTOCOL}_CLEAR-SWI_relaxation_weight`,
+      `${PROTOCOL}_CLEAR-SWI`,
+    ];
+    const res = classify(stems.map((s) => named(`${s}.nii`)));
+    const id = (s: string) => res.find((r) => r.stem === s)?.kind?.id ?? null;
+    const role = (s: string) =>
+      res.find((r) => r.stem === s)?.kind?.recomputeInput ?? null;
+
+    expect(id(`${PROTOCOL}_Romeo_VoxelQuality`)).toBe("voxelquality");
+    expect(id(`${PROTOCOL}_Romeo_Estimator_Mask`)).toBe("romeo_estimator_mask");
+    expect(id(`${PROTOCOL}_Romeo_Mask`)).toBe("romeo_mask");
+    expect(id(`${PROTOCOL}_CLEAR-SWI_relaxation_weight`)).toBe(
+      "clearswi_relaxation_weight",
+    );
+    expect(id(`${PROTOCOL}_CLEAR-SWI`)).toBe("clearswi");
+
+    expect(role(`${PROTOCOL}_Romeo_VoxelQuality`)).toBe("voxelQuality");
+    expect(role(`${PROTOCOL}_Romeo_Estimator_Mask`)).toBe("estimatorMask");
+    expect(role(`${PROTOCOL}_Romeo_Mask`)).toBe("displayMask");
+    expect(role(`${PROTOCOL}_CLEAR-SWI_relaxation_weight`)).toBe("relaxWeight");
+  });
+
+  it("survives the truncation that eats the production series' prefixes", () => {
+    // Real exports from the long Research protocol: ICE truncates the
+    // SeriesDescription to the 64-character DICOM LO limit from the FRONT, so
+    // the postfix survives intact and rightmost matching still works.
+    const byTrunc = classifyStems([
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x_CLEAR-SWI_relaxation_weight",
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x1.5_TE4_Romeo_Estimator_Mask",
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x1.5_TE4_4_Romeo_VoxelQuality",
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x1.5_TE4__CLEAR-SWI_phasemask",
+    ]);
+    expect([...byTrunc.values()]).toEqual([
+      "clearswi_relaxation_weight",
+      "romeo_estimator_mask",
+      "voxelquality",
+      "clearswi_phasemask",
+    ]);
+  });
+
   it("labels a bare-protocol series with ImageType P as the product phase", () => {
     const stems = [PROTOCOL, `${PROTOCOL}_Aspire_M`];
     const m: Record<string, DicomMeta> = {
