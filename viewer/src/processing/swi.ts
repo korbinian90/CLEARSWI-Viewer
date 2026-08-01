@@ -57,6 +57,23 @@ export interface SwiParams {
    *  combining. Only takes effect when a sensitivity field was supplied to the
    *  pipeline (see `sensitivityFactor`); a no-op otherwise. */
   correctSensitivity: boolean;
+  /** Use the exact production phase mask (`productionPhaseMask`) instead of the
+   *  exploratory one. Only takes effect when the pipeline was given a resolvable
+   *  production set; a no-op otherwise. */
+  production: boolean;
+  /** Multiplier on the recon's own tanh scale `m`. 1 = exactly as shipped.
+   *  Production path only. */
+  scaleFactor: number;
+  /** Apply the exported soft-relaxation weight. Production path only. */
+  relax: boolean;
+  /** How far the exported relaxation weight is taken; 1 = the recon's blend. */
+  relaxGain: number;
+  /** Force the neutral phase-mask value outside the display mask. Production
+   *  path only. */
+  neutralOutside: boolean;
+  /** Take the SWI magnitude from `_CLEAR-SWI_Mag` when it was exported, instead
+   *  of recombining the per-echo magnitudes. Production path only. */
+  useExportedSwiMag: boolean;
 }
 
 // ---- echo combination ------------------------------------------------------
@@ -444,11 +461,566 @@ export function phaseMask(
   return out;
 }
 
+// ---- production phase mask ------
+//
+// The functions above (`phaseMask`, `signalMask`, `medianPositive`) are the
+// exploratory path: they approximate the recon's tanh scale from the magnitude
+// alone, because early exports carried nothing else. Everything below is the
+// EXACT production tail, which needs the volumes the recon now exports
+// (`_Romeo_VoxelQuality`, `_Romeo_Estimator_Mask`, `_Romeo_Mask`,
+// `_CLEAR-SWI_relaxation_weight`). When those are present the production path
+// is used and the exploratory one is not.
+//
+// Still strictly inside the viewer's contract: ONE whole-volume reduction (the
+// weighted median) and then pure voxelwise arithmetic. No convolution, no
+// morphology, no unwrapping - all of that arrived as an exported volume.
+
+/** Reconciles the voxelquality-weighted median with the plain positive median
+ *  used before it, so the scaling strength keeps its meaning. Identical in ICE
+ *  and CLEARSWI.jl. */
+export const WEIGHTED_MEDIAN_CALIB = 0.785;
+
+/** `(1 + tanh(1)) / 2` - the phase-mask value of tissue with zero field, and the
+ *  level the soft relaxation blends toward. */
+export const NEUTRAL_LEVEL = 0.8807970779778823;
+
+/** Where the ICE filtered-phase export puts the display half-range: the tanh has
+ *  saturated by `3m`, so the export maps `[-3m, +3m]` onto `[0, 4095]` with
+ *  `RescaleSlope = 3m/2048` and `RescaleIntercept = -3m`. */
+const FIELD_EXPORT_HALFRANGE_IN_M = 3;
+const FIELD_EXPORT_HALF_LEVELS = 2048;
+
+/**
+ * Recover the tanh scale `m` from the filtered-phase series' own RescaleSlope.
+ *
+ * The recon derives the export's display range and the tanh normalisation from
+ * the SAME number, so the header and the mask can never disagree about it:
+ *
+ *   RescaleSlope = 3m / 2048     ->    m = slope * 2048 / 3
+ *   RescaleIntercept = -3m       ->    slope * 2048 == -intercept   (free check)
+ *
+ * Returns null when the header carries no usable slope, or when the intercept
+ * contradicts it (that means the series is not the filtered-phase export, or a
+ * converter rewrote the scaling, and a silently wrong `m` would rescale the
+ * whole tanh).
+ */
+export function scaleFromRescale(
+  slope: number | undefined,
+  intercept: number | undefined,
+): number | null {
+  if (!Number.isFinite(slope as number) || !((slope as number) > 0)) return null;
+  const s = slope as number;
+  const m = (s * FIELD_EXPORT_HALF_LEVELS) / FIELD_EXPORT_HALFRANGE_IN_M;
+  if (Number.isFinite(intercept as number) && (intercept as number) !== 0) {
+    const expected = -(s * FIELD_EXPORT_HALF_LEVELS);
+    // float32 header round-trip: allow a relative slop of 1e-5.
+    if (Math.abs((intercept as number) - expected) > 1e-5 * Math.abs(expected)) {
+      return null;
+    }
+  }
+  return m > 0 ? m : null;
+}
+
+/**
+ * Weighted median of `|field|` with weight `clamp(vq, 0, 1)` over the estimator
+ * mask, i.e. the recon's scaling median before its
+ * `/ WEIGHTED_MEDIAN_CALIB`. Voxels count when `estimatorMask != 0 && vq > 0`,
+ * as the recon does.
+ *
+ * "Weighted median" here is exactly ICE's definition: sort by value, accumulate
+ * weight, return the first value at which the running weight reaches half the
+ * total. Falls back to the plain median when the weights sum to zero.
+ *
+ * Computed by histogram narrowing rather than a full sort: a comparator sort of
+ * ~5M value/weight pairs takes seconds on the main thread, while two linear
+ * passes per refinement step plus one small exact sort give the identical
+ * element in well under a second. Each pass narrows the value range by 1024x, so
+ * the survivors collapse below the float32 spacing within a handful of rounds -
+ * this is a faster route to the same answer, not an approximation.
+ */
+export function weightedMedianScale(
+  field: Float32Array,
+  vq: Float32Array,
+  estimatorMask: Float32Array,
+): number {
+  const n = Math.min(field.length, vq.length, estimatorMask.length);
+
+  // Masks arrive either as 0/1 or as the raw 0/4095 display units, depending on
+  // whether the converter applied a RescaleSlope. Normalise on the observed max
+  // so the "is this voxel in the mask" test is scale-free.
+  let maskMax = 0;
+  for (let i = 0; i < n; i++) if (estimatorMask[i] > maskMax) maskMax = estimatorMask[i];
+  const maskThr = maskMax > 0 ? 0.5 * maskMax : 0.5;
+
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    if (estimatorMask[i] > maskThr && vq[i] > 0) count++;
+  }
+  if (count === 0) return 0;
+
+  const vals = new Float64Array(count);
+  const wts = new Float64Array(count);
+  let k = 0;
+  let total = 0;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < n; i++) {
+    if (!(estimatorMask[i] > maskThr) || !(vq[i] > 0)) continue;
+    const v = Math.abs(field[i]);
+    let w = vq[i];
+    if (w > 1) w = 1;
+    vals[k] = v;
+    wts[k] = w;
+    total += w;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+    k++;
+  }
+
+  if (!(total > 0)) {
+    // Plain median fallback, matching the recon.
+    const plain = Array.from(vals).sort((a, b) => a - b);
+    return plain[plain.length >> 1];
+  }
+  const half = total / 2;
+
+  // Narrow to the bin holding the crossing point, keeping the exact weight that
+  // sits strictly below it so the final accumulation starts from the true count.
+  const BINS = 1024;
+  let active = new Uint32Array(count);
+  for (let i = 0; i < count; i++) active[i] = i;
+  let nActive = count;
+  let cumBelow = 0;
+
+  for (let round = 0; round < 16 && nActive > 4096; round++) {
+    const span = hi - lo;
+    if (!(span > 0)) break;
+    const hist = new Float64Array(BINS);
+    const scale = BINS / span;
+    for (let a = 0; a < nActive; a++) {
+      const i = active[a];
+      let b = Math.floor((vals[i] - lo) * scale);
+      if (b < 0) b = 0;
+      else if (b >= BINS) b = BINS - 1;
+      hist[b] += wts[i];
+    }
+    let acc = cumBelow;
+    let target = 0;
+    for (let b = 0; b < BINS; b++) {
+      if (acc + hist[b] >= half) {
+        target = b;
+        break;
+      }
+      acc += hist[b];
+      target = b + 1;
+    }
+    if (target >= BINS) target = BINS - 1;
+    // Re-select with the SAME bin formula so the survivors and `cumBelow` agree.
+    const next = new Uint32Array(nActive);
+    let m2 = 0;
+    for (let a = 0; a < nActive; a++) {
+      const i = active[a];
+      let b = Math.floor((vals[i] - lo) * scale);
+      if (b < 0) b = 0;
+      else if (b >= BINS) b = BINS - 1;
+      if (b === target) next[m2++] = i;
+    }
+    if (m2 === 0 || m2 === nActive) break; // no progress; fall through to the sort
+    active = next;
+    nActive = m2;
+    cumBelow = acc;
+    lo = lo + (target * span) / BINS;
+    hi = lo + span / BINS;
+  }
+
+  const survivors = Array.from(active.subarray(0, nActive));
+  survivors.sort((a, b) => vals[a] - vals[b]);
+  let acc = cumBelow;
+  for (let a = 0; a < survivors.length; a++) {
+    acc += wts[survivors[a]];
+    if (acc >= half) return vals[survivors[a]];
+  }
+  return vals[survivors[survivors.length - 1]];
+}
+
+/**
+ * Recover `m` by inverting a phase mask the recon already shipped:
+ *
+ *   y = (1 + tanh(1 - F/m)) / 2   ->   F/m = 1 - atanh(2y - 1)   ->   m = F / that
+ *
+ * A per-voxel division followed by a median, so it is one reduction and stays
+ * inside the viewer's contract. It needs no header and no declared strength,
+ * which makes it the fallback when neither is available - and a free cross-check
+ * when they are.
+ *
+ * Restrictions, all necessary:
+ *  - `y` near 0 or 1 sends `atanh` to infinity, so only the mid-range counts;
+ *  - `F/m` near 0 makes the ratio ill-conditioned, so a minimum is imposed;
+ *  - where the soft relaxation has moved the mask, the inversion is measuring
+ *    the blend rather than the tanh, so `weight` (the exported relaxation
+ *    weight) excludes those voxels;
+ *  - `mask` confines it to the brain, since the recon forces the neutral value
+ *    outside.
+ *
+ * Accuracy: exact on float CLEAR-SWI.jl output; on an ICE export the shipped
+ * mask is quantised to 4095 levels, which limits it. Good enough to anchor a
+ * slider, not good enough to prefer over the header.
+ */
+export function scaleFromShippedMask(
+  field: Float32Array,
+  shippedMask: Float32Array,
+  mask?: Float32Array,
+  weight?: Float32Array,
+): number | null {
+  const n = Math.min(field.length, shippedMask.length);
+  let maskThr = 0.5;
+  if (mask) {
+    let mx = 0;
+    for (let i = 0; i < n; i++) if (mask[i] > mx) mx = mask[i];
+    if (mx > 0) maskThr = 0.5 * mx;
+  }
+  // The shipped mask may arrive as [0,1] or as raw 0..4095 display units.
+  let ymax = 0;
+  for (let i = 0; i < n; i++) if (shippedMask[i] > ymax) ymax = shippedMask[i];
+  const yScale = ymax > 1.5 ? 1 / ymax : 1;
+
+  const ratios: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (mask && !(mask[i] > maskThr)) continue;
+    if (weight && !(weight[i] >= 0.999)) continue;
+    const y = shippedMask[i] * yScale;
+    if (!(y > 0.05) || !(y < 0.95)) continue;
+    const t = 1 - Math.atanh(2 * y - 1);
+    if (!(Math.abs(t) > 0.05)) continue;
+    const r = field[i] / t;
+    if (Number.isFinite(r) && r > 0) ratios.push(r);
+  }
+  if (ratios.length < 32) return null;
+  ratios.sort((a, b) => a - b);
+  const m = ratios[ratios.length >> 1];
+  return m > 0 ? m : null;
+}
+
+/** Which side's strength convention a scaling number is quoted in. ICE's
+ *  scaling strength divides 100; CLEARSWI.jl's `phase_scaling_strength` is that
+ *  value over ten and divides 10. The two therefore give the same `m`. */
+export type StrengthConvention = "ice" | "julia";
+
+function strengthNumerator(c: StrengthConvention): number {
+  return c === "julia" ? 10 : 100;
+}
+
+/** `m = weightedMedian / 0.785 * (100 / strength)` (ICE), the recon's
+ *  phase-scaling step. A strength of 0 means "no strength factor". */
+export function scaleFromStrength(
+  weightedMedian: number,
+  strength: number,
+  convention: StrengthConvention = "ice",
+): number {
+  const raw = weightedMedian / WEIGHTED_MEDIAN_CALIB;
+  if (!(strength > 0)) return raw;
+  return (raw * strengthNumerator(convention)) / strength;
+}
+
+/**
+ * Invert the line above: given the weighted median measured from the exported
+ * volumes AND the `m` recovered from the filtered-phase header, the scaling
+ * strength the recon ran with falls straight out.
+ *
+ *   m = wm / CALIB * (100 / strength)   ->   strength = 100 * wm / (CALIB * m)
+ *
+ * This is what lets an ICE-sourced viewer put the strength slider on an absolute
+ * axis. The strength cannot be derived from the exported volumes alone, but it
+ * can once the header's `m` is in hand.
+ */
+export function strengthFromScale(
+  weightedMedian: number,
+  m: number,
+  convention: StrengthConvention = "ice",
+): number | null {
+  if (!(m > 0) || !(weightedMedian > 0)) return null;
+  const s = (strengthNumerator(convention) * weightedMedian) / (WEIGHTED_MEDIAN_CALIB * m);
+  return Number.isFinite(s) && s > 0 ? s : null;
+}
+
+/** The stock tanh phase mask: `f = (1 + tanh(1 - F/m)) / 2`. */
+export function tanhPhaseMask(field: Float32Array, m: number): Float32Array {
+  const out = new Float32Array(field.length);
+  if (!(m > 0)) {
+    out.fill(1);
+    return out;
+  }
+  const inv = 1 / m;
+  for (let i = 0; i < field.length; i++) {
+    out[i] = (1 + Math.tanh(1 - field[i] * inv)) / 2;
+  }
+  return out;
+}
+
+/**
+ * The soft voxelquality relaxation, in place:
+ *
+ *   f <- clamp(F0 + w * (f - F0), 0, 1),   F0 = NEUTRAL_LEVEL
+ *
+ * `w == 1` is the identity, which is why the recon emits a neutral weight volume
+ * rather than omitting the series. `gain` scales how far the exported weight is
+ * taken: 1 reproduces the recon exactly, 0 disables the relaxation, and >1
+ * over-relaxes (an extrapolation, offered because the question the viewer exists
+ * to answer is "how much of this should there be").
+ *
+ * `w` is exported in the state the recon's own blend consumes it - after the
+ * clustering gate, the outside-mask override, the smoothing and the clamp - so
+ * no spatial step is needed here.
+ */
+export function relaxTowardNeutral(
+  mask: Float32Array,
+  weight: Float32Array,
+  gain = 1,
+): void {
+  const n = Math.min(mask.length, weight.length);
+  for (let i = 0; i < n; i++) {
+    let w = 1 - gain * (1 - weight[i]);
+    if (!Number.isFinite(w)) w = 1;
+    let v = NEUTRAL_LEVEL + w * (mask[i] - NEUTRAL_LEVEL);
+    if (v < 0) v = 0;
+    else if (v > 1) v = 1;
+    mask[i] = v;
+  }
+}
+
+/**
+ * Force the phase mask to the neutral value outside the DISPLAY mask, in place,
+ * so out-of-brain phase does not modulate the SWI background.
+ *
+ * `neutral` is 1.0. A comparison against a shipped phasemask series should be
+ * scored inside the display mask,
+ * where the two agree by construction.
+ */
+export function applyNeutralOutside(
+  mask: Float32Array,
+  displayMask: Float32Array,
+  neutral = 1,
+): void {
+  const n = Math.min(mask.length, displayMask.length);
+  let maskMax = 0;
+  for (let i = 0; i < n; i++) if (displayMask[i] > maskMax) maskMax = displayMask[i];
+  const thr = maskMax > 0 ? 0.5 * maskMax : 0.5;
+  for (let i = 0; i < n; i++) {
+    if (!(displayMask[i] > thr)) mask[i] = neutral;
+  }
+}
+
+/** The exported volumes the production phase mask consumes. Everything except
+ *  `field` is optional; the pipeline degrades one step at a time and says which
+ *  step it is on (see `ProductionStatus`). */
+export interface ProductionVolumes {
+  /** Pre-tanh field `F`, in physical units (`_CLEAR-SWI_filtered_phase` /
+   *  Julia `filtered_phase`). */
+  field: Float32Array;
+  /** Raw ROMEO voxelquality (`_Romeo_VoxelQuality` / `voxelquality`). */
+  voxelQuality?: Float32Array;
+  /** Estimator mask, vq > 0.40 (`_Romeo_Estimator_Mask` / `estimator_mask`). */
+  estimatorMask?: Float32Array;
+  /** Display mask, vq > 0.15 (`_Romeo_Mask`). Julia has only one mask, so the
+   *  estimator mask stands in for both there. */
+  displayMask?: Float32Array;
+  /** Relaxation weight (`_CLEAR-SWI_relaxation_weight`). ICE only. */
+  relaxWeight?: Float32Array;
+  /** The phase mask the recon shipped (`_CLEAR-SWI_phasemask` / Julia
+   *  `swiphase`). Never an input to the recompute - it is the thing being
+   *  reproduced - but inverting it recovers `m` without a header (see
+   *  `scaleFromShippedMask`), which is the only route open on a Julia folder
+   *  whose declared strength and exported mask disagree. */
+  shippedMask?: Float32Array;
+  /** `m` recovered from the filtered-phase RescaleSlope (see
+   *  `scaleFromRescale`). */
+  headerScale?: number | null;
+  /** Scaling strength read out of band (Julia `settings_swi.txt`). */
+  declaredStrength?: number | null;
+  convention?: StrengthConvention;
+}
+
+/** What the production path could and could not establish, for the UI to state
+ *  plainly rather than let the user assume. */
+export interface ProductionStatus {
+  /** `m` actually in use at strength 1x. */
+  scale: number;
+  /** Where `m` came from. */
+  scaleSource: "header" | "shippedMask" | "reduction" | "none";
+  /** `m` implied by inverting the shipped phase mask, when it was exported.
+   *  Independent of the header and of any declared strength, so a large
+   *  disagreement with `scale` means one of the inputs is not what it claims -
+   *  most often an exported mask that is not the one the recon measured over. */
+  scaleCrossCheck: number | null;
+  /** The weighted median over the estimator mask, when it could be measured. */
+  weightedMedian: number | null;
+  /** The recon's scaling strength, recovered or declared. */
+  strength: number | null;
+  strengthSource: "recovered" | "declared" | "unknown";
+  convention: StrengthConvention;
+  hasRelaxWeight: boolean;
+  hasDisplayMask: boolean;
+  /** True when the relaxation weight is not identically 1, i.e. the relaxation
+   *  actually does something on this dataset. */
+  relaxActive: boolean;
+}
+
+/**
+ * Resolve the tanh scale and everything the UI needs to describe it, from the
+ * exported volumes plus the filtered-phase header.
+ *
+ * Preference order for `m`:
+ *  1. the header's RescaleSlope - exact, and independent of any reduction;
+ *  2. the weighted-median reduction combined with a declared strength;
+ *  3. nothing, in which case the caller falls back to the exploratory path.
+ *
+ * When BOTH the header `m` and the reduction are available the strength is
+ * recovered by inverting one against the other, which is what puts the slider on
+ * an absolute axis without asking the user for the protocol value.
+ */
+export function resolveProduction(v: ProductionVolumes): ProductionStatus {
+  const convention = v.convention ?? "ice";
+  let weightedMedian: number | null = null;
+  if (v.voxelQuality && v.estimatorMask) {
+    const wm = weightedMedianScale(v.field, v.voxelQuality, v.estimatorMask);
+    weightedMedian = wm > 0 ? wm : null;
+  }
+
+  const headerScale =
+    v.headerScale != null && v.headerScale > 0 ? v.headerScale : null;
+
+  const scaleCrossCheck = v.shippedMask
+    ? scaleFromShippedMask(
+        v.field,
+        v.shippedMask,
+        v.displayMask ?? v.estimatorMask,
+        v.relaxWeight,
+      )
+    : null;
+
+  let scale = 0;
+  let scaleSource: ProductionStatus["scaleSource"] = "none";
+  let strength: number | null = null;
+  let strengthSource: ProductionStatus["strengthSource"] = "unknown";
+
+  if (headerScale != null) {
+    scale = headerScale;
+    scaleSource = "header";
+  } else if (scaleCrossCheck != null) {
+    // Preferred over the reduction because it does not depend on the declared
+    // strength OR on the exported mask being the one the recon measured over -
+    // and both of those have been observed wrong on a real folder.
+    scale = scaleCrossCheck;
+    scaleSource = "shippedMask";
+  }
+  if (scale > 0 && weightedMedian != null) {
+    strength = strengthFromScale(weightedMedian, scale, convention);
+    if (strength != null) strengthSource = "recovered";
+  }
+  if (scaleSource === "none" && weightedMedian != null) {
+    const declared = v.declaredStrength;
+    if (declared != null && declared > 0) {
+      scale = scaleFromStrength(weightedMedian, declared, convention);
+      strength = declared;
+      strengthSource = "declared";
+    } else {
+      scale = scaleFromStrength(weightedMedian, 0, convention);
+      strength = null;
+    }
+    scaleSource = "reduction";
+  }
+  if (strength == null && v.declaredStrength != null && v.declaredStrength > 0) {
+    strength = v.declaredStrength;
+    strengthSource = "declared";
+  }
+
+  let relaxActive = false;
+  if (v.relaxWeight) {
+    for (let i = 0; i < v.relaxWeight.length; i++) {
+      if (v.relaxWeight[i] < 0.99) {
+        relaxActive = true;
+        break;
+      }
+    }
+  }
+
+  return {
+    scale,
+    scaleSource,
+    scaleCrossCheck,
+    weightedMedian,
+    strength,
+    strengthSource,
+    convention,
+    hasRelaxWeight: !!v.relaxWeight,
+    hasDisplayMask: !!v.displayMask,
+    relaxActive,
+  };
+}
+
+/** Knobs the production phase mask exposes. */
+export interface ProductionParams {
+  /** Multiplier on the resolved `m`. 1 = exactly what the recon shipped.
+   *  Equivalent to dividing the scaling strength by the same factor. */
+  scaleFactor: number;
+  /** Apply the exported relaxation weight. */
+  relax: boolean;
+  /** How far the exported weight is taken; 1 = the recon's own blend. */
+  relaxGain: number;
+  /** Force the neutral value outside the display mask. */
+  neutralOutside: boolean;
+}
+
+/**
+ * The production phase mask, end to end. One reduction (already done, in
+ * `status.scale`) and then pure voxelwise arithmetic:
+ *
+ *   f = (1 + tanh(1 - F/m)) / 2
+ *   f = clamp(F0 + w * (f - F0), 0, 1)
+ *   f = display_mask ? f : 1.0
+ */
+export function productionPhaseMask(
+  v: ProductionVolumes,
+  status: ProductionStatus,
+  p: ProductionParams,
+): Float32Array {
+  const m = status.scale * (p.scaleFactor > 0 ? p.scaleFactor : 1);
+  const f = tanhPhaseMask(v.field, m);
+  if (p.relax && v.relaxWeight) relaxTowardNeutral(f, v.relaxWeight, p.relaxGain);
+  if (p.neutralOutside && v.displayMask) applyNeutralOutside(f, v.displayMask);
+  return f;
+}
+
+/**
+ * `swimag` from the sensitivity-corrected magnitude: softplus scaling, then the
+ * normalisation by its own maximum that the recon applies before emitting
+ * `_CLEAR-SWI_Mag`.
+ *
+ * Both steps are whole-volume reductions (a quantile and a max) and softplus is
+ * homogeneous of degree one, so the chain is invariant to the absolute scale of
+ * its input: the viewer can run it on `_sensitivity_corrected_mag` in whatever
+ * stored units the export happens to carry and still land on `_CLEAR-SWI_Mag`.
+ */
+export function swiMagnitude(correctedMag: Float32Array): Float32Array {
+  const out = softplusScale(correctedMag);
+  let mx = 0;
+  for (let i = 0; i < out.length; i++) if (out[i] > mx) mx = out[i];
+  if (mx > 0) {
+    const inv = 1 / mx;
+    for (let i = 0; i < out.length; i++) out[i] *= inv;
+  }
+  return out;
+}
+
 // ---- compose ---------------------------------------------------------------
 
+/** Elementwise product over the overlap. The inputs can differ in length (an
+ *  exported `swimag` or field may carry a stray 4th dimension), and the shorter
+ *  one - always the 3D grid the result lives on - decides the output. */
 function multiply(a: Float32Array, b: Float32Array): Float32Array {
-  const out = new Float32Array(a.length);
-  for (let i = 0; i < a.length; i++) out[i] = a[i] * b[i];
+  const n = Math.min(a.length, b.length);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = a[i] * b[i];
   return out;
 }
 
@@ -494,16 +1066,26 @@ export class SwiPipeline {
   private readonly phase: Volume4D;
   /** Per-voxel sensitivity-correction multiplier (length nxyz), or null. */
   private readonly sensFactor: Float32Array | null;
+  /** The exported production set + the resolved scale, when the folder carried
+   *  enough of it. Null means the exploratory path is the only one available. */
+  readonly production: ProductionVolumes | null;
+  readonly productionStatus: ProductionStatus | null;
+  /** `_CLEAR-SWI_Mag` as exported, when present: the shipped `swimag`, so the
+   *  SWI product can be reproduced without re-deriving it. */
+  private readonly exportedSwiMag: Float32Array | null;
   private magCache: { key: string; data: Float32Array } | null = null;
   private maskCache: { key: string; data: Float32Array } | null = null;
   private phaseCache: Float32Array | null = null;
   private swiCache: { key: string; data: Float32Array } | null = null;
   private mipCache: { key: string; data: Float32Array } | null = null;
+  private prodMaskCache: { key: string; data: Float32Array } | null = null;
 
   constructor(
     mag: Volume4D,
     phase: Volume4D,
     sensFactor: Float32Array | null = null,
+    production: ProductionVolumes | null = null,
+    exportedSwiMag: Float32Array | null = null,
   ) {
     if (
       mag.dims[0] !== phase.dims[0] ||
@@ -522,6 +1104,30 @@ export class SwiPipeline {
     this.hasField = this.sensFactor !== null;
     this.dims = [mag.dims[0], mag.dims[1], mag.dims[2]];
     this.nt = mag.dims[3];
+
+    // The production set is only usable when its field shares the magnitude's
+    // grid - everything downstream is elementwise, so a mismatch would silently
+    // pair unrelated voxels rather than fail.
+    const usable =
+      production != null && production.field.length >= mag.nxyz
+        ? production
+        : null;
+    this.production = usable;
+    this.productionStatus = usable ? resolveProduction(usable) : null;
+    this.exportedSwiMag =
+      exportedSwiMag && exportedSwiMag.length >= mag.nxyz ? exportedSwiMag : null;
+  }
+
+  /** True when the production phase mask can actually be built (a resolvable
+   *  tanh scale, not merely a field). */
+  get hasProduction(): boolean {
+    return (
+      this.productionStatus !== null && this.productionStatus.scaleSource !== "none"
+    );
+  }
+
+  get hasExportedSwiMag(): boolean {
+    return this.exportedSwiMag !== null;
   }
 
   /** The active sensitivity factor for these params (null = no correction). */
@@ -559,27 +1165,68 @@ export class SwiPipeline {
     return this.phaseCache;
   }
 
+  /** True when this parameter set will take the production path. */
+  private usesProduction(p: SwiParams): boolean {
+    return p.production && this.hasProduction;
+  }
+
   /** Parameters that affect the SWI (everything except the mIP window). */
   private swiKey(p: SwiParams): string {
     const sens = this.activeSens(p) ? "c" : "u";
+    if (this.usesProduction(p)) {
+      return `prod:${this.prodMaskKey(p)}:${p.softplus}:${sens}:${p.magCombine}:${p.echoIndex}:${p.useExportedSwiMag}`;
+    }
     return `${p.magCombine}:${p.echoIndex}:${p.softplus}:${p.phaseStrength}:${p.phaseType}:${sens}`;
+  }
+
+  private prodMaskKey(p: SwiParams): string {
+    return `${p.scaleFactor}:${p.relax}:${p.relaxGain}:${p.neutralOutside}`;
+  }
+
+  /**
+   * The phase mask alone. On the production path this is the recon's own mask,
+   * rebuilt from the exported pre-tanh field plus the resolved scale; otherwise
+   * it is the exploratory approximation.
+   */
+  computePhaseMask(p: SwiParams): Float32Array {
+    if (!this.usesProduction(p)) {
+      const combined = this.combinedMag(p);
+      const signal = this.signalMaskFor(p, combined);
+      return phaseMask(this.combinedPhase(), p.phaseStrength, p.phaseType, signal);
+    }
+    const key = this.prodMaskKey(p);
+    if (this.prodMaskCache && this.prodMaskCache.key === key) {
+      return this.prodMaskCache.data;
+    }
+    const data = productionPhaseMask(
+      this.production as ProductionVolumes,
+      this.productionStatus as ProductionStatus,
+      {
+        scaleFactor: p.scaleFactor,
+        relax: p.relax,
+        relaxGain: p.relaxGain,
+        neutralOutside: p.neutralOutside,
+      },
+    );
+    this.prodMaskCache = { key, data };
+    return data;
+  }
+
+  /** The SWI magnitude (`swimag`) these parameters imply. */
+  private swiMag(p: SwiParams): Float32Array {
+    if (this.usesProduction(p) && p.useExportedSwiMag && this.exportedSwiMag) {
+      return this.exportedSwiMag;
+    }
+    const combined = this.combinedMag(p);
+    return p.softplus ? softplusScale(combined) : combined;
   }
 
   /** Compute (or return the cached) SWI for the given parameters. */
   computeSwi(p: SwiParams): Float32Array {
     const key = this.swiKey(p);
     if (this.swiCache && this.swiCache.key === key) return this.swiCache.data;
-    const combined = this.combinedMag(p);
-    // Signal mask from the pre-softplus magnitude (confines the phase median to
-    // brain tissue); softplus then scales the magnitude for the SWI product.
-    const signal = this.signalMaskFor(p, combined);
-    const mag = p.softplus ? softplusScale(combined) : combined;
-    const mask = phaseMask(
-      this.combinedPhase(),
-      p.phaseStrength,
-      p.phaseType,
-      signal,
-    );
+    const mag = this.swiMag(p);
+    const mask = this.computePhaseMask(p);
     const swi = multiply(mag, mask);
     this.swiCache = { key, data: swi };
     return swi;

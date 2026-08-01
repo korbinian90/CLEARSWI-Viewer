@@ -24,6 +24,14 @@ export interface NiftiVolume {
   headerBytes: Uint8Array;
   /** Source header endianness (NIfTI is virtually always little-endian). */
   littleEndian: boolean;
+  /** `scl_slope` / `scl_inter` as they stood in the header, BEFORE being applied
+   *  to `data`. Kept because the slope is not only a display scaling: on the
+   *  CLEAR-SWI filtered-phase series it carries the tanh scale itself
+   *  (`RescaleSlope = 3m/2048`, so `m = slope * 2048/3`), which is otherwise not
+   *  recoverable from the voxels. A slope of 0 means "unscaled" per the NIfTI
+   *  spec and is reported as such rather than coerced to 1. */
+  sclSlope: number;
+  sclInter: number;
 }
 
 /** Wrap an image ArrayBuffer in the typed array matching the NIfTI datatype. */
@@ -86,6 +94,8 @@ export async function parseNifti(file: File): Promise<NiftiVolume> {
     nxyz: nx * ny * nz,
     headerBytes: new Uint8Array(buf.slice(0, 348)),
     littleEndian: header.littleEndian,
+    sclSlope: slope,
+    sclInter: inter,
   };
 }
 

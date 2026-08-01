@@ -347,6 +347,12 @@ describe("SwiPipeline", () => {
     phaseType: "tanh",
     mipSlices: 3,
     correctSensitivity: false,
+    production: false,
+    scaleFactor: 1,
+    relax: false,
+    relaxGain: 1,
+    neutralOutside: false,
+    useExportedSwiMag: false,
     ...over,
   });
 
