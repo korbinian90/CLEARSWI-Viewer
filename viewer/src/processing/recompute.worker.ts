@@ -4,11 +4,14 @@
 // no external fetch).
 //
 // Protocol (main -> worker):
-//   { type: "init", magFile, phaseFile, echoCombinedFile?, correctedMagFile? }
-//                                              parse the 4D inputs, build pipeline
+//   { type: "init", magFile, phaseFile, echoCombinedFile?, correctedMagFile?,
+//                   voxelQualityFile?, estimatorMaskFile?, displayMaskFile?,
+//                   relaxWeightFile?, swiMagFile?, declaredStrength?, convention? }
+//                                              parse the inputs, build pipeline
 //   { type: "compute", reqId, params, showMip } recompute + encode the displayed volume
+//   { type: "computeMask", reqId, params }      recompute + encode the phase mask alone
 // (worker -> main):
-//   { type: "ready", nt, hasField }
+//   { type: "ready", nt, hasField, production }
 //   { type: "result", reqId, niftiBuffer, roi, dims, showMip }   (transferables)
 //   { type: "error", message, reqId? }
 //
@@ -17,13 +20,28 @@
 // (`sensitivityFactor`) and hands it to the pipeline, which can then apply the
 // correction per echo before combining (the `correctSensitivity` parameter).
 //
+// The production set (voxelquality / the two masks / the relaxation weight, and
+// the filtered phase's own RescaleSlope) is what turns the recompute from an
+// approximation into a reproduction: with it the pipeline runs the recon's exact
+// tanh scale and its soft relaxation instead of estimating a scale from the
+// magnitude. Parsing it here keeps those volumes off the main thread too. The
+// phase file is parsed by `parseNifti`, which applies the slope to the voxels
+// AND reports it, so the same parse yields both the field and `m`.
+//
 // The parsed magnitude/phase live here (transferred in as Files, parsed here),
 // so the ~620MB never sits on the main thread. Each result transfers the encoded
 // NIfTI ArrayBuffer (for display) and a copy of the displayed voxels (for ROI
 // stats) back with zero-copy; the cached SWI/MIP stay intact in the worker.
 
 import { parseNifti, encodeNifti1, type NiftiVolume } from "../ingest/nifti";
-import { SwiPipeline, sensitivityFactor, type SwiParams } from "./swi";
+import {
+  SwiPipeline,
+  scaleFromRescale,
+  sensitivityFactor,
+  type ProductionVolumes,
+  type StrengthConvention,
+  type SwiParams,
+} from "./swi";
 
 // In a module worker `self` is the global scope; cast to Worker for the
 // onmessage / postMessage(message, transfer) shape without pulling in the
@@ -40,14 +58,42 @@ interface InitMsg {
   /** Optional pair for the recovered sensitivity correction. */
   echoCombinedFile?: File;
   correctedMagFile?: File;
+  /** The production set. All optional; the pipeline degrades one
+   *  step at a time and reports which step it is on. */
+  voxelQualityFile?: File;
+  estimatorMaskFile?: File;
+  displayMaskFile?: File;
+  relaxWeightFile?: File;
+  /** `_CLEAR-SWI_Mag` as exported, i.e. the shipped `swimag`. */
+  swiMagFile?: File;
+  /** `_CLEAR-SWI_phasemask` / Julia `swiphase` - the mask the recon shipped.
+   *  Used only to recover `m` by inversion, never as a recompute input. */
+  shippedMaskFile?: File;
+  /** Scaling strength read out of band (Julia `settings_swi.txt`). */
+  declaredStrength?: number | null;
+  convention?: StrengthConvention;
 }
 interface ComputeMsg {
   type: "compute";
   reqId: number;
   params: SwiParams;
   showMip: boolean;
+  /** Render the phase mask instead of the SWI. */
+  maskOnly?: boolean;
 }
 type InMsg = InitMsg | ComputeMsg;
+
+/** Parse an optional production volume, tolerating a missing or unreadable file
+ *  (the production path is a refinement, never a correctness requirement). */
+async function parseOptional(file: File | undefined): Promise<NiftiVolume | null> {
+  if (!file) return null;
+  try {
+    return await parseNifti(file);
+  } catch (e) {
+    console.warn(`could not parse ${file.name}; continuing without it`, e);
+    return null;
+  }
+}
 
 ctx.onmessage = async (e: MessageEvent<InMsg>) => {
   const msg = e.data;
@@ -91,22 +137,72 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         }
       }
 
-      pipeline = new SwiPipeline(mag, phase, sensFactor);
+      // The production set. The phase file IS the pre-tanh field when it is the
+      // filtered-phase export, so its own slope carries the tanh scale - hence
+      // `scaleFromRescale` on the same volume rather than a separate load. A
+      // fallback phase (raw `_Aspire_P`) has an unrelated slope, and the check
+      // against the intercept is what rejects it: `RescaleSlope * 2048 ==
+      // -RescaleIntercept` only holds on the filtered-phase series.
+      const [vq, estMask, dispMask, relaxW, swiMagVol, shippedMaskVol] =
+        await Promise.all([
+          parseOptional(msg.voxelQualityFile),
+          parseOptional(msg.estimatorMaskFile),
+          parseOptional(msg.displayMaskFile),
+          parseOptional(msg.relaxWeightFile),
+          parseOptional(msg.swiMagFile),
+          parseOptional(msg.shippedMaskFile),
+        ]);
+      const nxyz = mag.nxyz;
+      const fit = (v: NiftiVolume | null): Float32Array | undefined =>
+        v && v.data.length >= nxyz ? v.data.subarray(0, nxyz) : undefined;
+
+      const production: ProductionVolumes = {
+        field: phase.data.subarray(0, nxyz),
+        voxelQuality: fit(vq),
+        estimatorMask: fit(estMask),
+        // Julia has no separate display mask; the estimator mask stands in for
+        // both roles there.
+        displayMask: fit(dispMask) ?? fit(estMask),
+        relaxWeight: fit(relaxW),
+        shippedMask: fit(shippedMaskVol),
+        headerScale: scaleFromRescale(phase.sclSlope, phase.sclInter),
+        declaredStrength: msg.declaredStrength ?? null,
+        convention: msg.convention ?? "ice",
+      };
+
+      pipeline = new SwiPipeline(
+        mag,
+        phase,
+        sensFactor,
+        production,
+        fit(swiMagVol) ?? null,
+      );
       ctx.postMessage({
         type: "ready",
         nt: pipeline.nt,
         hasField: pipeline.hasField,
+        hasProduction: pipeline.hasProduction,
+        hasExportedSwiMag: pipeline.hasExportedSwiMag,
+        production: pipeline.productionStatus,
       });
     } else if (msg.type === "compute") {
       if (!pipeline || !geom) return;
-      const data = msg.showMip
-        ? pipeline.computeMip(msg.params)
-        : pipeline.computeSwi(msg.params);
+      const data = msg.maskOnly
+        ? pipeline.computePhaseMask(msg.params)
+        : msg.showMip
+          ? pipeline.computeMip(msg.params)
+          : pipeline.computeSwi(msg.params);
       const niftiBuffer = encodeNifti1(geom, data, pipeline.dims);
       // ROI stats read the voxels back from the loaded NiiVue volume, so we
       // only need to return the encoded NIfTI for display.
       ctx.postMessage(
-        { type: "result", reqId: msg.reqId, niftiBuffer, showMip: msg.showMip },
+        {
+          type: "result",
+          reqId: msg.reqId,
+          niftiBuffer,
+          showMip: msg.showMip,
+          maskOnly: !!msg.maskOnly,
+        },
         [niftiBuffer],
       );
     }

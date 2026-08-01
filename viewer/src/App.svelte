@@ -4,6 +4,8 @@
   // present, the right panel drives a live client-side SWI recomputation.
   import {
     classify,
+    detectJuliaWritesteps,
+    readJuliaStrength,
     OUTPUT_CATALOG,
     OUTPUT_GROUPS,
     type ClassifiedOutput,
@@ -11,7 +13,7 @@
     type DicomMeta,
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
-  import { type SwiParams } from "./processing/swi";
+  import { type ProductionStatus, type SwiParams } from "./processing/swi";
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, {
     type PickedLocation,
@@ -80,15 +82,35 @@
     // On by default: when the sensitivity field is recoverable, reproduce the
     // recon's corrected magnitude. A no-op when no field is available.
     correctSensitivity: true,
+    // Production defaults reproduce the shipped recon exactly whenever the
+    // exported set allows it: the recon's own tanh scale (scaleFactor 1), its own
+    // relaxation weight at full strength, and the neutral value outside the
+    // display mask. A no-op when the production set is absent.
+    production: true,
+    scaleFactor: 1,
+    relax: true,
+    relaxGain: 1,
+    neutralOutside: true,
+    useExportedSwiMag: false,
   });
+  /** Provenance of the folder, and the strength it declares (Julia only). */
+  let juliaFolder = $state(false);
+  let declaredStrength = $state<number | null>(null);
   // View the recomputed result whenever the "Recompute SWI" sidebar panel is the
   // open one; "Load image" open means view the selected loaded output. (Replaces
   // the old explicit "View recomputed result" checkbox.)
   const viewRecomputed = $derived(openPanel === "recompute");
   let showMip = $state(false);
+  /** Render the phase mask itself instead of the SWI (the thing the strength
+   *  slider actually acts on, so it is worth being able to look at directly). */
+  let showMask = $state(false);
   let computing = $state(false);
 
-  let recomputed = $state<{ file: File; showMip: boolean } | null>(null);
+  let recomputed = $state<{
+    file: File;
+    showMip: boolean;
+    maskOnly: boolean;
+  } | null>(null);
 
   // The recompute pipeline runs in a Web Worker (recompute.worker.ts) so the
   // ~2s compute never blocks the UI. The worker reference is a plain (non-$state)
@@ -99,6 +121,11 @@
   // True once the worker has recovered a sensitivity field from the
   // echo-combined + sensitivity-corrected magnitude pair.
   let workerHasField = $state(false);
+  // The resolved production state (tanh scale, where it came from, whether the
+  // relaxation weight is present and does anything), reported by the worker on
+  // "ready" so the panel can state it rather than let the user assume.
+  let workerProduction = $state<ProductionStatus | null>(null);
+  let workerHasSwiMag = $state(false);
   // Monotonic id so stale results (superseded by a newer parameter change) are
   // ignored when they arrive.
   let recomputeToken = 0;
@@ -111,6 +138,8 @@
     workerReady = false;
     workerNt = 0;
     workerHasField = false;
+    workerProduction = null;
+    workerHasSwiMag = false;
   }
 
   function handleWorkerMessage(e: MessageEvent) {
@@ -118,6 +147,8 @@
     if (m.type === "ready") {
       workerNt = m.nt;
       workerHasField = !!m.hasField;
+      workerProduction = m.production ?? null;
+      workerHasSwiMag = !!m.hasExportedSwiMag;
       workerReady = true;
       preparing = false;
     } else if (m.type === "result") {
@@ -125,9 +156,14 @@
       recomputed = {
         file: new File(
           [m.niftiBuffer],
-          m.showMip ? "recomputed_CLEAR-SWI_mIP.nii" : "recomputed_CLEAR-SWI.nii",
+          m.maskOnly
+            ? "recomputed_CLEAR-SWI_phasemask.nii"
+            : m.showMip
+              ? "recomputed_CLEAR-SWI_mIP.nii"
+              : "recomputed_CLEAR-SWI.nii",
         ),
         showMip: m.showMip,
+        maskOnly: !!m.maskOnly,
       };
       computing = false;
     } else if (m.type === "error") {
@@ -192,6 +228,25 @@
     }
     return null;
   });
+  // The production set: the products of the recon's spatial stages,
+  // which the viewer may not recompute. With them the phase mask is reproduced
+  // rather than approximated; without them the exploratory path still runs.
+  function byRole(role: NonNullable<OutputKind["recomputeInput"]>) {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === role) return o;
+    }
+    return null;
+  }
+  const voxelQualityItem = $derived.by(() => byRole("voxelQuality"));
+  const estimatorMaskItem = $derived.by(() => byRole("estimatorMask"));
+  const displayMaskItem = $derived.by(() => byRole("displayMask"));
+  const relaxWeightItem = $derived.by(() => byRole("relaxWeight"));
+  const swiMagItem = $derived.by(() => presentMap.get("clearswi_mag") ?? null);
+  // The shipped phase mask. Not a recompute input - it is the thing being
+  // reproduced - but inverting it recovers the tanh scale without a header.
+  const shippedMaskItem = $derived.by(
+    () => presentMap.get("clearswi_phasemask") ?? null,
+  );
   // Recompute is *available* (panel active) as soon as a magnitude + phase
   // input are classified - this needs no parsing. The heavy 4D parse + pipeline
   // build is deferred until the user first turns on "View recomputed result".
@@ -321,6 +376,12 @@
         );
       }
       outputs = classified;
+      // The scaling strength is the one phase-mask input the voxels never carry.
+      // CLEAR-SWI.jl writes it into settings_swi.txt, so read it while the raw
+      // selection (which still holds non-NIfTI files) is in hand. On the ICE side
+      // it is recovered from the header instead (see `resolveProduction`).
+      juliaFolder = detectJuliaWritesteps(files);
+      declaredStrength = await readJuliaStrength(files);
       selectedKey = defaultSelection();
       // Pre-decompress the smaller outputs in the background for fast switching.
       void preloadDecompressed(classified, token);
@@ -361,6 +422,14 @@
       phaseFile: phaseItem.file,
       echoCombinedFile: echoCombinedItem?.file,
       correctedMagFile: correctedMagItem?.file,
+      voxelQualityFile: voxelQualityItem?.file,
+      estimatorMaskFile: estimatorMaskItem?.file,
+      displayMaskFile: displayMaskItem?.file,
+      relaxWeightFile: relaxWeightItem?.file,
+      swiMagFile: swiMagItem?.file,
+      shippedMaskFile: shippedMaskItem?.file,
+      declaredStrength,
+      convention: juliaFolder ? "julia" : "ice",
     });
   });
 
@@ -374,7 +443,8 @@
   $effect(() => {
     if (!viewRecomputed || !workerReady) return;
     // Track every parameter so a change retriggers the effect.
-    const mip = showMip;
+    const maskOnly = showMask;
+    const mip = showMip && !maskOnly;
     const p: SwiParams = {
       magCombine: params.magCombine,
       echoIndex: params.echoIndex,
@@ -382,6 +452,12 @@
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
       correctSensitivity: params.correctSensitivity,
+      production: params.production,
+      scaleFactor: params.scaleFactor,
+      relax: params.relax,
+      relaxGain: params.relaxGain,
+      neutralOutside: params.neutralOutside,
+      useExportedSwiMag: params.useExportedSwiMag,
       // Only read (depend on) mipSlices when the mIP view is active, so changing
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,
@@ -389,7 +465,13 @@
     computing = true;
     const handle = setTimeout(() => {
       const reqId = ++recomputeToken;
-      worker?.postMessage({ type: "compute", reqId, params: p, showMip: mip });
+      worker?.postMessage({
+        type: "compute",
+        reqId,
+        params: p,
+        showMip: mip,
+        maskOnly,
+      });
     }, 120);
     return () => clearTimeout(handle);
   });
@@ -398,9 +480,11 @@
   $effect(() => {
     if (viewRecomputed && recomputed) {
       activeFile = recomputed.file;
-      activeName = recomputed.showMip
-        ? "recomputed CLEAR-SWI mIP"
-        : "recomputed CLEAR-SWI";
+      activeName = recomputed.maskOnly
+        ? "recomputed CLEAR-SWI phase mask"
+        : recomputed.showMip
+          ? "recomputed CLEAR-SWI mIP"
+          : "recomputed CLEAR-SWI";
       activeDefaultColormap = "gray";
       return;
     }
@@ -495,10 +579,13 @@
               phaseLabel={phaseInputItem?.kind?.label ?? null}
               {phaseIsFiltered}
               sensitivityAvailable={workerHasField}
+              production={workerProduction}
+              swiMagAvailable={workerHasSwiMag}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params
               bind:showMip
+              bind:showMask
             />
           </div>
         {/if}
