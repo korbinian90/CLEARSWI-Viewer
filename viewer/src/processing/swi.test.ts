@@ -348,6 +348,9 @@ describe("SwiPipeline", () => {
     mipSlices: 3,
     correctSensitivity: false,
     relaxation: "off",
+    relaxMethod: "ice",
+    shellStrength: 0.8,
+    shellSizeMm: 10,
     ...over,
   });
 

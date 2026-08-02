@@ -61,7 +61,19 @@ export interface SwiParams {
    *  the production path (a resolvable tanh scale plus an exported weight); a
    *  no-op otherwise. */
   relaxation: RelaxationMode;
+  /** Which family of border correction to apply once the relaxation is on.
+   *  `ice` reproduces an ICE relaxation mode; `vqShell` is the viewer-only
+   *  method, which has no ICE equivalent. */
+  relaxMethod: RelaxMethod;
+  /** `vqShell` only: how far to take the correction, 0 to 1. */
+  shellStrength: number;
+  /** `vqShell` only: shell width in mm, measured inward from the mask edge. */
+  shellSizeMm: number;
 }
+
+/** The border-correction family. `ice` transfers to the scanner; `vqShell` does
+ *  not, and the UI must not imply otherwise. */
+export type RelaxMethod = "ice" | "vqShell";
 
 /**
  * ICE's relaxation mode, using the words the recon logs
@@ -1054,6 +1066,129 @@ function maxOf(a: Float32Array, b: Float32Array): Float32Array {
   return out;
 }
 
+// ---- the voxelquality shell method (viewer-only) ---------------------------
+//
+// NOT an ICE mode: there is no scanner setting for it, so it lets a reader
+// compare a different trade on real images. Anything chosen here does NOT
+// transfer to the scanner, and the UI must keep saying so.
+//
+//   w = 1 - strength * shell(size) * (1 - w_vq)
+//
+// Two properties motivate it, both of which the ICE modes lack:
+//
+//  1. **Bounded by construction.** `shell` is zero outside a band of width
+//     `size` inside the brain mask, so no voxel deeper than that can change,
+//     whatever the other terms do. ICE's Balanced has no such guarantee - it
+//     relies on the clustering gate happening not to fire in the interior.
+//
+//  2. **No magnitude gate, so no 7.5 mm masked bias field anywhere.** It needs
+//     only the voxelquality and the mask.
+//
+// Limitation: inside the border shell `w_vq` alone does not separate a focal
+// low-signal finding from interface artefact - both have low voxelquality
+// there - so the method relaxes such findings too and costs punctate contrast
+// in the shell. What does separate them is the CLUSTERING gate that Balanced
+// has and this method does not, which is why Balanced protects punctate
+// findings better. So this is a trade: it clears the border and provably
+// cannot touch the interior, at a cost in punctate contrast within the band.
+// Every option is monotone toward `F0`, so none of them can introduce a BRIGHT
+// artefact.
+
+/**
+ * A soft border shell: 1 at the edge of the display mask, tapering to 0 at
+ * depth `sizeMm` inside it, and 0 everywhere outside.
+ *
+ * Built by smoothing the binary mask in-plane and ramping the result, which is
+ * an approximate erosion - no distance transform, no morphology. Smoothing a
+ * step edge with width sigma gives roughly an erf profile through the boundary:
+ * about 0.5 at the edge, about 0.977 two sigma inside. Taking sigma = size/2 and
+ * ramping the smoothed mask from 0.5 to 0.977 therefore fades the shell out at
+ * approximately `size` mm of depth.
+ *
+ * Ramped rather than hard-thresholded on purpose: a hard edge puts a visible
+ * step in the middle of the cortex, and the ramp costs nothing.
+ */
+export function borderShell(
+  displayMask: Float32Array,
+  dims: [number, number, number],
+  pixdimMm: [number, number, number],
+  sizeMm: number,
+): Float32Array {
+  const n = displayMask.length;
+  const thr = maskThreshold(displayMask, n);
+  const binary = new Float32Array(n);
+  for (let i = 0; i < n; i++) binary[i] = displayMask[i] > thr ? 1 : 0;
+
+  if (!(sizeMm > 0)) return binary; // degenerate: the shell is the whole mask
+
+  const smoothed = smoothInPlane(binary, dims, sizeMm / 2, pixdimMm);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (binary[i] === 0) continue; // never act outside the brain
+    out[i] = 1 - ramp01(smoothed[i], SHELL_EDGE, SHELL_DEPTH);
+  }
+  return out;
+}
+
+/** Smoothed-mask values marking the mask edge and one shell depth in. Erf
+ *  quantiles at 0 and 2 sigma; see `borderShell`. */
+const SHELL_EDGE = 0.5;
+const SHELL_DEPTH = 0.9772;
+
+/**
+ * `w = 1 - strength * shell * (1 - w_vq)`.
+ *
+ * `strength` 0 is the identity and 1 relaxes fully (to the neutral tissue level)
+ * wherever the shell is solid and the phase is untrustworthy. `w_vq` is ICE's
+ * own reliability term: taken from `_Romeo_WeightVq` when the run exported it,
+ * otherwise rebuilt from the raw voxelquality as `ramp(smooth(vq, 1.5mm), 0.35,
+ * 0.65)`.
+ */
+export function vqShellWeight(
+  wVq: Float32Array,
+  shell: Float32Array,
+  strength: number,
+): Float32Array {
+  const n = Math.min(wVq.length, shell.length);
+  const s = strength < 0 ? 0 : strength > 1 ? 1 : strength;
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const q = Number.isFinite(wVq[i]) ? wVq[i] : 1;
+    const v = 1 - s * shell[i] * (1 - q);
+    out[i] = v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+  return out;
+}
+
+/** ICE's reliability term rebuilt from the raw voxelquality, for folders that
+ *  exported `_Romeo_VoxelQuality` but not the split weight terms. Same constants
+ *  ICE uses. */
+export function reliabilityFromVoxelQuality(
+  vq: Float32Array,
+  dims: [number, number, number],
+  pixdimMm: [number, number, number],
+): Float32Array {
+  const smoothed = smoothInPlane(vq, dims, VQ_SIGMA_MM, pixdimMm);
+  const out = new Float32Array(smoothed.length);
+  for (let i = 0; i < smoothed.length; i++) {
+    out[i] = ramp01(smoothed[i], VQ_LO, VQ_HI);
+  }
+  return out;
+}
+
+/**
+ * Defaults for the viewer-only shell method. `strength` 1.0 (full) takes the
+ * mask to the same neutral level ICE's own blend reaches wherever its weight is
+ * 0. `size` 10 mm covers the dark border band without reaching far enough
+ * inward to weaken the bounded-shell property that is the point of the method.
+ */
+export const DEFAULT_SHELL_STRENGTH = 1;
+export const DEFAULT_SHELL_SIZE_MM = 10;
+
+const VQ_SIGMA_MM = 1.5;
+const VQ_LO = 0.35;
+const VQ_HI = 0.65;
+
 /** Which side's strength convention a scaling number is quoted in. ICE's
  *  scaling strength divides 100; CLEARSWI.jl's `phase_scaling_strength` is that
  *  value over ten and divides 10. The two therefore give the same `m`. */
@@ -1240,6 +1375,10 @@ export interface ProductionStatus {
   canExtend: boolean;
   /** The relaxation mode of the source run, when it said. */
   sourceRelaxation: number | null;
+  /** True when the viewer-only shell method can run: it needs the display mask
+   *  and a reliability term, either exported or rebuildable from the raw
+   *  voxelquality. */
+  canVqShell: boolean;
   hasDisplayMask: boolean;
   /** The strength ICE recorded on the series (`ImageTypeText`, `STRENGTH_<n>`)
    *  or CLEAR-SWI.jl wrote to `settings_swi.txt`. Authoritative when present. */
@@ -1349,6 +1488,7 @@ export function resolveProduction(v: ProductionVolumes): ProductionStatus {
       !!(v.weightVq && v.weightKeepDark && v.displayMask && v.dims) &&
       v.sourceRelaxation !== 4,
     sourceRelaxation: v.sourceRelaxation ?? null,
+    canVqShell: !!(v.displayMask && v.dims && (v.weightVq || v.voxelQuality)),
     hasDisplayMask: !!v.displayMask,
     relaxActive,
   };
@@ -1408,6 +1548,11 @@ export interface ProductionParams {
   iceStrength: number;
   /** Soft relaxation, ICE relaxation mode. */
   relaxation: RelaxationMode;
+  /** Border-correction family; defaults to the ICE one. */
+  method?: RelaxMethod;
+  /** `vqShell` only. */
+  shellStrength?: number;
+  shellSizeMm?: number;
 }
 
 /**
@@ -1433,11 +1578,26 @@ export function relaxationWeightFor(
   v: ProductionVolumes,
   mode: RelaxationMode,
   phaseMask: Float32Array,
+  method: RelaxMethod = "ice",
+  shellStrength = 1,
+  shellSizeMm = 10,
 ): Float32Array | null {
   if (mode === "off") return null;
   const dims = v.dims;
   const mask = v.displayMask;
   const pd = v.pixdimMm ?? [1, 1, 1];
+
+  if (method === "vqShell") {
+    // Viewer-only. Needs the reliability term and the mask, nothing else - no
+    // magnitude gate, no clustering gate, no phase mask.
+    if (!mask || !dims) return null;
+    const wVq =
+      v.weightVq ?? (v.voxelQuality
+        ? reliabilityFromVoxelQuality(v.voxelQuality, dims, pd)
+        : null);
+    if (!wVq) return null;
+    return vqShellWeight(wVq, borderShell(mask, dims, pd, shellSizeMm), shellStrength);
+  }
 
   if (mode === "extended") {
     // Needs the terms separately: the `max` in the combined weight cannot be
@@ -1483,7 +1643,14 @@ export function productionPhaseMask(
 ): Float32Array {
   const f = tanhPhaseMask(v.field, scaleAtStrength(status, p.iceStrength));
   // The gate reads the STOCK mask, before the blend - the same order ICE uses.
-  const w = relaxationWeightFor(v, p.relaxation, f);
+  const w = relaxationWeightFor(
+    v,
+    p.relaxation,
+    f,
+    p.method ?? "ice",
+    p.shellStrength ?? DEFAULT_SHELL_STRENGTH,
+    p.shellSizeMm ?? DEFAULT_SHELL_SIZE_MM,
+  );
   if (w) relaxTowardNeutral(f, w);
   if (v.displayMask) applyNeutralOutside(f, v.displayMask);
   return f;
@@ -1663,7 +1830,7 @@ export class SwiPipeline {
   }
 
   private prodMaskKey(p: SwiParams): string {
-    return `${p.phaseStrength}:${p.relaxation}`;
+    return `${p.phaseStrength}:${p.relaxation}:${p.relaxMethod}:${p.shellStrength}:${p.shellSizeMm}`;
   }
 
   /**
@@ -1684,7 +1851,13 @@ export class SwiPipeline {
     const data = productionPhaseMask(
       this.production as ProductionVolumes,
       this.productionStatus as ProductionStatus,
-      { iceStrength: iceStrengthOf(p.phaseStrength), relaxation: p.relaxation },
+      {
+        iceStrength: iceStrengthOf(p.phaseStrength),
+        relaxation: p.relaxation,
+        method: p.relaxMethod,
+        shellStrength: p.shellStrength,
+        shellSizeMm: p.shellSizeMm,
+      },
     );
     this.prodMaskCache = { key, data };
     return data;

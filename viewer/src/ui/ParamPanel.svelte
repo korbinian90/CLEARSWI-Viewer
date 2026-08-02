@@ -62,8 +62,21 @@
   /** The soft relaxation needs an exported weight of some kind; without one the
    *  control is hidden rather than shown doing nothing. */
   const relaxAvailable = $derived(
-    exactScale && !!(production?.hasRelaxWeight || production?.hasPhaseTrustWeight),
+    exactScale &&
+      !!(
+        production?.hasRelaxWeight ||
+        production?.hasPhaseTrustWeight ||
+        production?.canVqShell
+      ),
   );
+
+  /** The viewer-only method needs only the mask and a reliability term, so it is
+   *  available on folders where the ICE modes are not. */
+  const vqShellAvailable = $derived(!!production?.canVqShell);
+  const iceAvailable = $derived(
+    !!(production?.hasRelaxWeight || production?.hasPhaseTrustWeight),
+  );
+  const usingShell = $derived(params.relaxMethod === "vqShell");
 
   /** "Strong" is the ungated weight, so it needs the ungated weight. ICE does not
    *  export it yet; without it the option stays visible but disabled, because
@@ -258,27 +271,78 @@
         </label>
 
         {#if relaxOn}
-          <label class="ctl">
-            Mode
-            <select bind:value={params.relaxation}>
-              {#each RELAXATIONS as o}
-                <option
-                  value={o.value}
-                  disabled={!modeAvailable(o.value)}
-                  title={o.hint}
-                >
-                  {o.label}{modeAvailable(o.value) ? "" : " (needs export)"}
-                </option>
-              {/each}
-            </select>
-          </label>
+          <!-- One click per option, so a reader can flip between them on the
+               same image without hunting through a dropdown. -->
+          <div class="seg" role="group" aria-label="border correction method">
+            <button
+              class:on={!usingShell}
+              disabled={!iceAvailable}
+              onclick={() => (params.relaxMethod = "ice")}
+              title="Reproduce an ICE relaxation mode mode. These settings transfer to the scanner."
+            >ICE</button>
+            <button
+              class:on={usingShell}
+              disabled={!vqShellAvailable}
+              onclick={() => (params.relaxMethod = "vqShell")}
+              title="Viewer-only experiment: bounded to a border shell, driven by voxel quality alone. There is no wipParam for this - it does NOT transfer to the scanner."
+            >VQ shell</button>
+          </div>
+
+          {#if !usingShell}
+            <label class="ctl">
+              Mode
+              <select bind:value={params.relaxation}>
+                {#each RELAXATIONS as o}
+                  <option
+                    value={o.value}
+                    disabled={!modeAvailable(o.value)}
+                    title={o.hint}
+                  >
+                    {o.label}{modeAvailable(o.value) ? "" : " (needs export)"}
+                  </option>
+                {/each}
+              </select>
+            </label>
+            <p class="subhint">
+              ICE <code>relaxation mode = {RELAXATION_WIP[params.relaxation]}</code>
+            </p>
+          {:else}
+            <label class="ctl slider">
+              Strength
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                bind:value={params.shellStrength}
+                title="0 = no correction; 1 = relax fully wherever the shell is solid and the phase is untrustworthy."
+              />
+              <span class="value">{params.shellStrength.toFixed(2)}</span>
+            </label>
+            <label class="ctl slider">
+              Shell
+              <input
+                type="range"
+                min="2"
+                max="30"
+                step="1"
+                bind:value={params.shellSizeMm}
+                title="Width of the band inside the brain mask that the correction is allowed to touch. Nothing deeper can change."
+              />
+              <span class="value">{params.shellSizeMm} mm</span>
+            </label>
+            <p class="subhint warnline">
+              Viewer-only experiment - <b>no <code>wipParam</code>, does not
+              transfer to the scanner</b>. Bounded to the shell by construction,
+              but it drops the magnitude gate, which is the explicit protection
+              for punctate low-signal findings, and those sit inside this shell.
+              Whether voxel quality alone tells a microbleed from interface
+              artefact is the open question, not a settled result.
+            </p>
+          {/if}
         {/if}
 
-        <p class="subhint">
-          ICE <code>relaxation mode = {RELAXATION_WIP[params.relaxation]}</code>
-        </p>
-
-        {#if relaxOn && params.relaxation === "extended"}
+        {#if relaxOn && !usingShell && params.relaxation === "extended"}
           <p class="subhint warnline">
             Experimental. This stands down the magnitude gate over extended
             low-signal regions - the same mechanism that protects focal low-signal
@@ -286,14 +350,14 @@
             is a trade, not an improvement.
           </p>
         {/if}
-        {#if relaxOn && !extendedAvailable && production?.sourceRelaxation === 4}
+        {#if relaxOn && !usingShell && !extendedAvailable && production?.sourceRelaxation === 4}
           <p class="subhint">
             This run already used <code>relaxation mode = 4</code>, so its exported
             magnitude term is already extent-gated and Extended cannot be layered
             on top of it. Preview it from a run that did not.
           </p>
         {/if}
-        {#if relaxOn && balancedIsStale}
+        {#if relaxOn && !usingShell && balancedIsStale}
           <p class="subhint warnline">
             The exported weight was computed at <code>scaling strength = {production?.strength?.toFixed(0)}</code>,
             so away from that strength Balanced is approximate - the gate reads the
@@ -397,6 +461,37 @@
   }
   .warnline {
     color: #c9a247;
+  }
+  .seg {
+    display: flex;
+    gap: 0;
+    margin: 0.35rem 0 0.5rem;
+  }
+  .seg button {
+    flex: 1;
+    padding: 0.25rem 0.4rem;
+    background: #202024;
+    color: #bbb;
+    border: 1px solid #2c2c33;
+    font: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+  }
+  .seg button:first-child {
+    border-radius: 4px 0 0 4px;
+  }
+  .seg button:last-child {
+    border-radius: 0 4px 4px 0;
+    border-left: none;
+  }
+  .seg button.on {
+    background: #26405f;
+    color: #cfe0ff;
+    border-color: #2f4a6e;
+  }
+  .seg button:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
   fieldset {
     border: 1px solid #2c2c33;

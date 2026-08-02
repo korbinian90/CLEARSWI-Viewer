@@ -15,7 +15,12 @@
     type DicomMeta,
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
-  import { type ProductionStatus, type SwiParams } from "./processing/swi";
+  import {
+    DEFAULT_SHELL_SIZE_MM,
+    DEFAULT_SHELL_STRENGTH,
+    type ProductionStatus,
+    type SwiParams,
+  } from "./processing/swi";
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, {
     type PickedLocation,
@@ -84,10 +89,16 @@
     // On by default: when the sensitivity field is recoverable, reproduce the
     // recon's corrected magnitude. A no-op when no field is available.
     correctSensitivity: true,
-    // ICE's own default for the soft relaxation is relaxation mode = 2
-    // ("Balanced"), so the viewer opens the same way. A no-op when the recon did
-    // not export the weight.
-    relaxation: "balanced",
+    // OFF by default, matching ICE (an unset relaxation mode now means off). The
+    // dark border band this corrects for is scan-dependent, and the correction
+    // costs contrast on punctate findings, so it is not a price to pay on every
+    // scan - it is switched on when the band is actually there.
+    relaxation: "off",
+    // The ICE family by default: its settings transfer to the scanner, and the
+    // viewer-only shell method deliberately does not.
+    relaxMethod: "ice",
+    shellStrength: DEFAULT_SHELL_STRENGTH,
+    shellSizeMm: DEFAULT_SHELL_SIZE_MM,
   });
   /** Provenance of the folder, and the settings it declares. */
   let juliaFolder = $state(false);
@@ -498,6 +509,9 @@
       phaseType: params.phaseType,
       correctSensitivity: params.correctSensitivity,
       relaxation: params.relaxation,
+      relaxMethod: params.relaxMethod,
+      shellStrength: params.shellStrength,
+      shellSizeMm: params.shellSizeMm,
       // Only read (depend on) mipSlices when the mIP view is active, so changing
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,

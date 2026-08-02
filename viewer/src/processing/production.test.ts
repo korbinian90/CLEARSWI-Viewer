@@ -7,8 +7,11 @@
 import { describe, it, expect } from "vitest";
 import {
   applyNeutralOutside,
+  borderShell,
   clusteringGate,
+  reliabilityFromVoxelQuality,
   releaseExtendedLowSignal,
+  vqShellWeight,
   relaxationWeightFor,
   ungatedWeight,
   smoothInPlane,
@@ -769,5 +772,133 @@ describe("ungatedWeight and the extended mode", () => {
       if (ext[i] < bal[i] - 0.05) moved++;
     }
     expect(moved).toBeGreaterThan(0);
+  });
+});
+
+describe("the viewer-only voxelquality shell method", () => {
+  const nx = 40, ny = 40, nz = 3;
+  const dims: [number, number, number] = [nx, ny, nz];
+  const pd: [number, number, number] = [1, 1, 1];
+  const n = nx * ny * nz;
+  const idx = (x: number, y: number, z: number) => z * nx * ny + y * nx + x;
+
+  /** A centred square brain mask, 24 voxels across, with 8 voxels of margin. */
+  function mask(): Float32Array {
+    const m = new Float32Array(n);
+    for (let z = 0; z < nz; z++) {
+      for (let y = 8; y < 32; y++) for (let x = 8; x < 32; x++) m[idx(x, y, z)] = 1;
+    }
+    return m;
+  }
+
+  it("is zero outside the brain mask and non-zero at its edge", () => {
+    const m = mask();
+    const sh = borderShell(m, dims, pd, 6);
+    for (let i = 0; i < n; i++) if (m[i] === 0) expect(sh[i]).toBe(0);
+    expect(sh[idx(8, 20, 1)]).toBeGreaterThan(0.3); // on the edge
+  });
+
+  it("fades to zero by roughly the requested depth", () => {
+    const sh = borderShell(mask(), dims, pd, 6);
+    // Walking inward from the left edge at x = 8, the shell must decay and be
+    // gone by about 6 voxels (= 6 mm here).
+    expect(sh[idx(8, 20, 1)]).toBeGreaterThan(sh[idx(11, 20, 1)]);
+    expect(sh[idx(11, 20, 1)]).toBeGreaterThan(sh[idx(14, 20, 1)]);
+    expect(sh[idx(15, 20, 1)]).toBeLessThan(0.05);
+    // The middle of the mask is untouched at any size that fits.
+    expect(sh[idx(20, 20, 1)]).toBe(0);
+  });
+
+  it("scales with millimetres, not voxels", () => {
+    const small = borderShell(mask(), dims, pd, 4);
+    const big = borderShell(mask(), dims, pd, 12);
+    // A wider shell reaches further in.
+    expect(big[idx(14, 20, 1)]).toBeGreaterThan(small[idx(14, 20, 1)]);
+    // ...and the same width in mm on a finer grid reaches more voxels.
+    const fine = borderShell(mask(), dims, [0.5, 0.5, 1], 6);
+    expect(fine[idx(14, 20, 1)]).toBeGreaterThan(small[idx(14, 20, 1)] - 1e-9);
+  });
+
+  it("CANNOT change anything outside the shell, whatever the inputs", () => {
+    // The bound the method exists for. Even with the reliability term pinned at
+    // its most permissive and the strength at maximum, w must be exactly 1
+    // wherever the shell is 0 - so the blend downstream is the identity there.
+    const sh = borderShell(mask(), dims, pd, 6);
+    const wVq = new Float32Array(n); // 0 everywhere = "relax me everywhere"
+    const w = vqShellWeight(wVq, sh, 1);
+    let checked = 0;
+    for (let i = 0; i < n; i++) {
+      if (sh[i] === 0) {
+        expect(w[i]).toBe(1);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(n / 2);
+  });
+
+  it("leaves high-voxelquality voxels alone even inside the shell", () => {
+    // The premise being tested in the meeting: a coherent-phase finding (high
+    // vq) keeps its darkness even where the shell is solid.
+    const sh = borderShell(mask(), dims, pd, 6);
+    const wVq = new Float32Array(n).fill(1);
+    const w = vqShellWeight(wVq, sh, 1);
+    for (let i = 0; i < n; i++) expect(w[i]).toBeCloseTo(1, 6);
+  });
+
+  it("strength 0 is the identity and 1 is the full correction", () => {
+    const sh = borderShell(mask(), dims, pd, 6);
+    const wVq = new Float32Array(n); // fully untrustworthy
+    const off = vqShellWeight(wVq, sh, 0);
+    const full = vqShellWeight(wVq, sh, 1);
+    for (let i = 0; i < n; i++) expect(off[i]).toBe(1);
+    expect(full[idx(8, 20, 1)]).toBeLessThan(0.7);
+    // w = 1 - strength*shell*(1 - w_vq), so at the edge with w_vq = 0 it is
+    // exactly 1 - shell.
+    expect(full[idx(8, 20, 1)]).toBeCloseTo(1 - sh[idx(8, 20, 1)], 6);
+  });
+
+  it("rebuilds ICE's reliability term from the raw voxelquality", () => {
+    // ramp(smooth(vq, 1.5mm), 0.35, 0.65): below 0.35 -> 0, above 0.65 -> 1.
+    const lo = new Float32Array(n).fill(0.1);
+    const hi = new Float32Array(n).fill(0.9);
+    expect(reliabilityFromVoxelQuality(lo, dims, pd)[idx(20, 20, 1)]).toBeCloseTo(0, 5);
+    expect(reliabilityFromVoxelQuality(hi, dims, pd)[idx(20, 20, 1)]).toBeCloseTo(1, 5);
+  });
+
+  it("runs from the raw voxelquality when the split terms are absent", () => {
+    const v = {
+      field: new Float32Array(n),
+      displayMask: mask(),
+      voxelQuality: new Float32Array(n).fill(0.1),
+      dims,
+      pixdimMm: pd,
+    };
+    const f = new Float32Array(n).fill(0.2);
+    expect(resolveProduction({ ...v, headerScale: 1 }).canVqShell).toBe(true);
+    const w = relaxationWeightFor(v, "balanced", f, "vqShell", 1, 6);
+    expect(w).not.toBeNull();
+    expect((w as Float32Array)[idx(20, 20, 1)]).toBe(1); // interior untouched
+  });
+
+  it("prefers the exported reliability term over rebuilding it", () => {
+    const v = {
+      field: new Float32Array(n),
+      displayMask: mask(),
+      voxelQuality: new Float32Array(n).fill(0.1), // would rebuild to ~0
+      weightVq: new Float32Array(n).fill(1), // exported: fully trustworthy
+      dims,
+      pixdimMm: pd,
+    };
+    const f = new Float32Array(n).fill(0.2);
+    const w = relaxationWeightFor(v, "balanced", f, "vqShell", 1, 6) as Float32Array;
+    // With the exported term saying "trust the phase", nothing relaxes.
+    for (let i = 0; i < n; i++) expect(w[i]).toBeCloseTo(1, 6);
+  });
+
+  it("is unavailable without a mask or any reliability source", () => {
+    const f = new Float32Array(n).fill(0.2);
+    const bare = { field: new Float32Array(n), dims, pixdimMm: pd };
+    expect(resolveProduction({ ...bare, headerScale: 1 }).canVqShell).toBe(false);
+    expect(relaxationWeightFor(bare, "balanced", f, "vqShell", 1, 6)).toBeNull();
   });
 });
