@@ -82,16 +82,10 @@
     // On by default: when the sensitivity field is recoverable, reproduce the
     // recon's corrected magnitude. A no-op when no field is available.
     correctSensitivity: true,
-    // Production defaults reproduce the shipped recon exactly whenever the
-    // exported set allows it: the recon's own tanh scale (scaleFactor 1), its own
-    // relaxation weight at full strength, and the neutral value outside the
-    // display mask. A no-op when the production set is absent.
-    production: true,
-    scaleFactor: 1,
+    // ICE's own default for the soft relaxation is relaxation mode = 2
+    // ("Balanced"), so the viewer opens the same way. A no-op when the recon did
+    // not export the weight.
     relax: true,
-    relaxGain: 1,
-    neutralOutside: true,
-    useExportedSwiMag: false,
   });
   /** Provenance of the folder, and the strength it declares (Julia only). */
   let juliaFolder = $state(false);
@@ -125,7 +119,6 @@
   // relaxation weight is present and does anything), reported by the worker on
   // "ready" so the panel can state it rather than let the user assume.
   let workerProduction = $state<ProductionStatus | null>(null);
-  let workerHasSwiMag = $state(false);
   // Monotonic id so stale results (superseded by a newer parameter change) are
   // ignored when they arrive.
   let recomputeToken = 0;
@@ -139,7 +132,6 @@
     workerNt = 0;
     workerHasField = false;
     workerProduction = null;
-    workerHasSwiMag = false;
   }
 
   function handleWorkerMessage(e: MessageEvent) {
@@ -148,7 +140,14 @@
       workerNt = m.nt;
       workerHasField = !!m.hasField;
       workerProduction = m.production ?? null;
-      workerHasSwiMag = !!m.hasExportedSwiMag;
+      // Open on the strength the recon actually ran with, so the first thing
+      // shown is what the scanner produced and the slider moves away from it
+      // rather than toward it. The slider is in CLEAR-SWI.jl units, ICE's / 10.
+      const shipped = workerProduction?.strength;
+      if (shipped != null && shipped > 0) {
+        params.phaseStrength =
+          workerProduction?.convention === "julia" ? shipped : shipped / 10;
+      }
       workerReady = true;
       preparing = false;
     } else if (m.type === "result") {
@@ -241,7 +240,6 @@
   const estimatorMaskItem = $derived.by(() => byRole("estimatorMask"));
   const displayMaskItem = $derived.by(() => byRole("displayMask"));
   const relaxWeightItem = $derived.by(() => byRole("relaxWeight"));
-  const swiMagItem = $derived.by(() => presentMap.get("clearswi_mag") ?? null);
   // The shipped phase mask. Not a recompute input - it is the thing being
   // reproduced - but inverting it recovers the tanh scale without a header.
   const shippedMaskItem = $derived.by(
@@ -426,7 +424,6 @@
       estimatorMaskFile: estimatorMaskItem?.file,
       displayMaskFile: displayMaskItem?.file,
       relaxWeightFile: relaxWeightItem?.file,
-      swiMagFile: swiMagItem?.file,
       shippedMaskFile: shippedMaskItem?.file,
       declaredStrength,
       convention: juliaFolder ? "julia" : "ice",
@@ -452,12 +449,7 @@
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
       correctSensitivity: params.correctSensitivity,
-      production: params.production,
-      scaleFactor: params.scaleFactor,
       relax: params.relax,
-      relaxGain: params.relaxGain,
-      neutralOutside: params.neutralOutside,
-      useExportedSwiMag: params.useExportedSwiMag,
       // Only read (depend on) mipSlices when the mIP view is active, so changing
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,
@@ -580,7 +572,6 @@
               {phaseIsFiltered}
               sensitivityAvailable={workerHasField}
               production={workerProduction}
-              swiMagAvailable={workerHasSwiMag}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params

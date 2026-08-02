@@ -6,7 +6,7 @@
 // Protocol (main -> worker):
 //   { type: "init", magFile, phaseFile, echoCombinedFile?, correctedMagFile?,
 //                   voxelQualityFile?, estimatorMaskFile?, displayMaskFile?,
-//                   relaxWeightFile?, swiMagFile?, declaredStrength?, convention? }
+//                   relaxWeightFile?, shippedMaskFile?, declaredStrength?, convention? }
 //                                              parse the inputs, build pipeline
 //   { type: "compute", reqId, params, showMip } recompute + encode the displayed volume
 //   { type: "computeMask", reqId, params }      recompute + encode the phase mask alone
@@ -64,8 +64,6 @@ interface InitMsg {
   estimatorMaskFile?: File;
   displayMaskFile?: File;
   relaxWeightFile?: File;
-  /** `_CLEAR-SWI_Mag` as exported, i.e. the shipped `swimag`. */
-  swiMagFile?: File;
   /** `_CLEAR-SWI_phasemask` / Julia `swiphase` - the mask the recon shipped.
    *  Used only to recover `m` by inversion, never as a recompute input. */
   shippedMaskFile?: File;
@@ -143,15 +141,13 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
       // fallback phase (raw `_Aspire_P`) has an unrelated slope, and the check
       // against the intercept is what rejects it: `RescaleSlope * 2048 ==
       // -RescaleIntercept` only holds on the filtered-phase series.
-      const [vq, estMask, dispMask, relaxW, swiMagVol, shippedMaskVol] =
-        await Promise.all([
-          parseOptional(msg.voxelQualityFile),
-          parseOptional(msg.estimatorMaskFile),
-          parseOptional(msg.displayMaskFile),
-          parseOptional(msg.relaxWeightFile),
-          parseOptional(msg.swiMagFile),
-          parseOptional(msg.shippedMaskFile),
-        ]);
+      const [vq, estMask, dispMask, relaxW, shippedMaskVol] = await Promise.all([
+        parseOptional(msg.voxelQualityFile),
+        parseOptional(msg.estimatorMaskFile),
+        parseOptional(msg.displayMaskFile),
+        parseOptional(msg.relaxWeightFile),
+        parseOptional(msg.shippedMaskFile),
+      ]);
       const nxyz = mag.nxyz;
       const fit = (v: NiftiVolume | null): Float32Array | undefined =>
         v && v.data.length >= nxyz ? v.data.subarray(0, nxyz) : undefined;
@@ -170,19 +166,12 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         convention: msg.convention ?? "ice",
       };
 
-      pipeline = new SwiPipeline(
-        mag,
-        phase,
-        sensFactor,
-        production,
-        fit(swiMagVol) ?? null,
-      );
+      pipeline = new SwiPipeline(mag, phase, sensFactor, production);
       ctx.postMessage({
         type: "ready",
         nt: pipeline.nt,
         hasField: pipeline.hasField,
         hasProduction: pipeline.hasProduction,
-        hasExportedSwiMag: pipeline.hasExportedSwiMag,
         production: pipeline.productionStatus,
       });
     } else if (msg.type === "compute") {

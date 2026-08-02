@@ -57,23 +57,16 @@ export interface SwiParams {
    *  combining. Only takes effect when a sensitivity field was supplied to the
    *  pipeline (see `sensitivityFactor`); a no-op otherwise. */
   correctSensitivity: boolean;
-  /** Use the exact production phase mask (`productionPhaseMask`) instead of the
-   *  exploratory one. Only takes effect when the pipeline was given a resolvable
-   *  production set; a no-op otherwise. */
-  production: boolean;
-  /** Multiplier on the recon's own tanh scale `m`. 1 = exactly as shipped.
-   *  Production path only. */
-  scaleFactor: number;
-  /** Apply the exported soft-relaxation weight. Production path only. */
+  /**
+   * Soft phase-mask relaxation - ICE relaxation mode, as a two-state choice:
+   * off (relaxation mode = 1, the stock tanh mask) or on (`= 2`, "Balanced",
+   * which is ICE's default). Both states are exact from a single export: off is
+   * `w = 1` and on is the relaxation-weight export weight verbatim.
+   *
+   * Only takes effect on the production path (a resolvable tanh scale plus an
+   * exported weight); a no-op otherwise.
+   */
   relax: boolean;
-  /** How far the exported relaxation weight is taken; 1 = the recon's blend. */
-  relaxGain: number;
-  /** Force the neutral phase-mask value outside the display mask. Production
-   *  path only. */
-  neutralOutside: boolean;
-  /** Take the SWI magnitude from `_CLEAR-SWI_Mag` when it was exported, instead
-   *  of recombining the per-echo magnitudes. Production path only. */
-  useExportedSwiMag: boolean;
 }
 
 // ---- echo combination ------------------------------------------------------
@@ -763,24 +756,17 @@ export function tanhPhaseMask(field: Float32Array, m: number): Float32Array {
  *   f <- clamp(F0 + w * (f - F0), 0, 1),   F0 = NEUTRAL_LEVEL
  *
  * `w == 1` is the identity, which is why the recon emits a neutral weight volume
- * rather than omitting the series. `gain` scales how far the exported weight is
- * taken: 1 reproduces the recon exactly, 0 disables the relaxation, and >1
- * over-relaxes (an extrapolation, offered because the question the viewer exists
- * to answer is "how much of this should there be").
+ * rather than omitting the series - and why "relaxation off" needs no separate
+ * code path, just the absence of this call.
  *
  * `w` is exported in the state the recon's own blend consumes it - after the
  * clustering gate, the outside-mask override, the smoothing and the clamp - so
  * no spatial step is needed here.
  */
-export function relaxTowardNeutral(
-  mask: Float32Array,
-  weight: Float32Array,
-  gain = 1,
-): void {
+export function relaxTowardNeutral(mask: Float32Array, weight: Float32Array): void {
   const n = Math.min(mask.length, weight.length);
   for (let i = 0; i < n; i++) {
-    let w = 1 - gain * (1 - weight[i]);
-    if (!Number.isFinite(w)) w = 1;
+    const w = Number.isFinite(weight[i]) ? weight[i] : 1;
     let v = NEUTRAL_LEVEL + w * (mask[i] - NEUTRAL_LEVEL);
     if (v < 0) v = 0;
     else if (v > 1) v = 1;
@@ -958,36 +944,82 @@ export function resolveProduction(v: ProductionVolumes): ProductionStatus {
   };
 }
 
-/** Knobs the production phase mask exposes. */
+/**
+ * The scaling strength this viewer's slider means, in ICE scaling strength units.
+ * The slider itself is in CLEAR-SWI.jl units (0..10), which is ICE's over ten.
+ */
+export function iceStrengthOf(sliderStrength: number): number {
+  return sliderStrength * 10;
+}
+
+/**
+ * The tanh scale `m` at a chosen scaling strength, given what could be resolved
+ * about the recon's own. `m` goes as `1/strength`, so this is one division - the
+ * reduction is not repeated when the slider moves.
+ *
+ * Three cases, in the order they can be trusted:
+ *  1. the recon's `m` AND its strength are both known: pivot one against the
+ *     other, so the slider is absolute and lands exactly on the shipped mask
+ *     when it is set to the shipped strength;
+ *  2. only the weighted median is known: rebuild `m` from it directly (this is
+ *     ICE's own line, and differs from case 1 only by the uint12 quantisation of
+ *     the exported field);
+ *  3. only `m` is known: the slider can only be relative, so it pivots on the
+ *     default position. The UI says so rather than implying an absolute axis.
+ */
+export function scaleAtStrength(
+  status: ProductionStatus,
+  iceStrength: number,
+): number {
+  if (!(iceStrength > 0)) return status.scale;
+  const shippedIce =
+    status.strength == null
+      ? null
+      : status.convention === "julia"
+        ? status.strength * 10
+        : status.strength;
+  if (shippedIce != null && shippedIce > 0 && status.scale > 0) {
+    return (status.scale * shippedIce) / iceStrength;
+  }
+  if (status.weightedMedian != null) {
+    return scaleFromStrength(status.weightedMedian, iceStrength, "ice");
+  }
+  return (status.scale * DEFAULT_SLIDER_ICE_STRENGTH) / iceStrength;
+}
+
+/** Where a relative strength slider pivots when the recon's own strength could
+ *  not be recovered: the slider's own default, so the viewer still opens on the
+ *  shipped mask. */
+export const DEFAULT_SLIDER_ICE_STRENGTH = 40;
+
+/** Knobs the production phase mask exposes - the two the UI actually offers. */
 export interface ProductionParams {
-  /** Multiplier on the resolved `m`. 1 = exactly what the recon shipped.
-   *  Equivalent to dividing the scaling strength by the same factor. */
-  scaleFactor: number;
-  /** Apply the exported relaxation weight. */
+  /** Scaling strength in ICE scaling strength units. */
+  iceStrength: number;
+  /** Soft relaxation: false = relaxation mode = 1 (off), true = `= 2`
+   *  ("Balanced", ICE's default). */
   relax: boolean;
-  /** How far the exported weight is taken; 1 = the recon's own blend. */
-  relaxGain: number;
-  /** Force the neutral value outside the display mask. */
-  neutralOutside: boolean;
 }
 
 /**
  * The production phase mask, end to end. One reduction (already done, in
- * `status.scale`) and then pure voxelwise arithmetic:
+ * `status`) and then pure voxelwise arithmetic:
  *
  *   f = (1 + tanh(1 - F/m)) / 2
- *   f = clamp(F0 + w * (f - F0), 0, 1)
+ *   f = clamp(F0 + w * (f - F0), 0, 1)      when the relaxation is on
  *   f = display_mask ? f : 1.0
+ *
+ * The neutral fill is not optional: it is what the recon does, and leaving
+ * out-of-brain phase to modulate the SWI background is not a mode anyone wants.
  */
 export function productionPhaseMask(
   v: ProductionVolumes,
   status: ProductionStatus,
   p: ProductionParams,
 ): Float32Array {
-  const m = status.scale * (p.scaleFactor > 0 ? p.scaleFactor : 1);
-  const f = tanhPhaseMask(v.field, m);
-  if (p.relax && v.relaxWeight) relaxTowardNeutral(f, v.relaxWeight, p.relaxGain);
-  if (p.neutralOutside && v.displayMask) applyNeutralOutside(f, v.displayMask);
+  const f = tanhPhaseMask(v.field, scaleAtStrength(status, p.iceStrength));
+  if (p.relax && v.relaxWeight) relaxTowardNeutral(f, v.relaxWeight);
+  if (v.displayMask) applyNeutralOutside(f, v.displayMask);
   return f;
 }
 
@@ -1070,9 +1102,6 @@ export class SwiPipeline {
    *  enough of it. Null means the exploratory path is the only one available. */
   readonly production: ProductionVolumes | null;
   readonly productionStatus: ProductionStatus | null;
-  /** `_CLEAR-SWI_Mag` as exported, when present: the shipped `swimag`, so the
-   *  SWI product can be reproduced without re-deriving it. */
-  private readonly exportedSwiMag: Float32Array | null;
   private magCache: { key: string; data: Float32Array } | null = null;
   private maskCache: { key: string; data: Float32Array } | null = null;
   private phaseCache: Float32Array | null = null;
@@ -1085,7 +1114,6 @@ export class SwiPipeline {
     phase: Volume4D,
     sensFactor: Float32Array | null = null,
     production: ProductionVolumes | null = null,
-    exportedSwiMag: Float32Array | null = null,
   ) {
     if (
       mag.dims[0] !== phase.dims[0] ||
@@ -1114,8 +1142,6 @@ export class SwiPipeline {
         : null;
     this.production = usable;
     this.productionStatus = usable ? resolveProduction(usable) : null;
-    this.exportedSwiMag =
-      exportedSwiMag && exportedSwiMag.length >= mag.nxyz ? exportedSwiMag : null;
   }
 
   /** True when the production phase mask can actually be built (a resolvable
@@ -1124,10 +1150,6 @@ export class SwiPipeline {
     return (
       this.productionStatus !== null && this.productionStatus.scaleSource !== "none"
     );
-  }
-
-  get hasExportedSwiMag(): boolean {
-    return this.exportedSwiMag !== null;
   }
 
   /** The active sensitivity factor for these params (null = no correction). */
@@ -1165,22 +1187,17 @@ export class SwiPipeline {
     return this.phaseCache;
   }
 
-  /** True when this parameter set will take the production path. */
-  private usesProduction(p: SwiParams): boolean {
-    return p.production && this.hasProduction;
-  }
-
   /** Parameters that affect the SWI (everything except the mIP window). */
   private swiKey(p: SwiParams): string {
     const sens = this.activeSens(p) ? "c" : "u";
-    if (this.usesProduction(p)) {
-      return `prod:${this.prodMaskKey(p)}:${p.softplus}:${sens}:${p.magCombine}:${p.echoIndex}:${p.useExportedSwiMag}`;
-    }
-    return `${p.magCombine}:${p.echoIndex}:${p.softplus}:${p.phaseStrength}:${p.phaseType}:${sens}`;
+    const mag = `${p.magCombine}:${p.echoIndex}:${p.softplus}:${sens}`;
+    return this.hasProduction
+      ? `prod:${mag}:${this.prodMaskKey(p)}`
+      : `${mag}:${p.phaseStrength}:${p.phaseType}`;
   }
 
   private prodMaskKey(p: SwiParams): string {
-    return `${p.scaleFactor}:${p.relax}:${p.relaxGain}:${p.neutralOutside}`;
+    return `${p.phaseStrength}:${p.relax}`;
   }
 
   /**
@@ -1189,7 +1206,7 @@ export class SwiPipeline {
    * it is the exploratory approximation.
    */
   computePhaseMask(p: SwiParams): Float32Array {
-    if (!this.usesProduction(p)) {
+    if (!this.hasProduction) {
       const combined = this.combinedMag(p);
       const signal = this.signalMaskFor(p, combined);
       return phaseMask(this.combinedPhase(), p.phaseStrength, p.phaseType, signal);
@@ -1201,12 +1218,7 @@ export class SwiPipeline {
     const data = productionPhaseMask(
       this.production as ProductionVolumes,
       this.productionStatus as ProductionStatus,
-      {
-        scaleFactor: p.scaleFactor,
-        relax: p.relax,
-        relaxGain: p.relaxGain,
-        neutralOutside: p.neutralOutside,
-      },
+      { iceStrength: iceStrengthOf(p.phaseStrength), relax: p.relax },
     );
     this.prodMaskCache = { key, data };
     return data;
@@ -1214,9 +1226,6 @@ export class SwiPipeline {
 
   /** The SWI magnitude (`swimag`) these parameters imply. */
   private swiMag(p: SwiParams): Float32Array {
-    if (this.usesProduction(p) && p.useExportedSwiMag && this.exportedSwiMag) {
-      return this.exportedSwiMag;
-    }
     const combined = this.combinedMag(p);
     return p.softplus ? softplusScale(combined) : combined;
   }

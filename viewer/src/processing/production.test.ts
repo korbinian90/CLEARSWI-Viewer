@@ -7,7 +7,10 @@
 import { describe, it, expect } from "vitest";
 import {
   applyNeutralOutside,
+  DEFAULT_SLIDER_ICE_STRENGTH,
+  iceStrengthOf,
   NEUTRAL_LEVEL,
+  scaleAtStrength,
   productionPhaseMask,
   relaxTowardNeutral,
   resolveProduction,
@@ -207,31 +210,28 @@ describe("tanh mask, relaxation and the display mask", () => {
   it("relaxation with w = 1 is the identity", () => {
     const f = new Float32Array([0.1, 0.5, 0.88, 1]);
     const before = [...f];
-    relaxTowardNeutral(f, new Float32Array([1, 1, 1, 1]), 1);
+    relaxTowardNeutral(f, new Float32Array([1, 1, 1, 1]));
     for (let i = 0; i < f.length; i++) expect(f[i]).toBeCloseTo(before[i], 6);
   });
 
   it("relaxation with w = 0 collapses to the neutral level", () => {
     const f = new Float32Array([0.1, 0.5, 1]);
-    relaxTowardNeutral(f, new Float32Array([0, 0, 0]), 1);
+    relaxTowardNeutral(f, new Float32Array([0, 0, 0]));
     for (const v of f) expect(v).toBeCloseTo(NEUTRAL_LEVEL, 6);
   });
 
-  it("gain 0 disables the relaxation whatever w says", () => {
+  it("relaxation interpolates and stays clamped to [0,1]", () => {
     const f = new Float32Array([0.2]);
-    relaxTowardNeutral(f, new Float32Array([0.3]), 0);
-    expect(f[0]).toBeCloseTo(0.2, 6);
+    relaxTowardNeutral(f, new Float32Array([0.5]));
+    expect(f[0]).toBeCloseTo(NEUTRAL_LEVEL + 0.5 * (0.2 - NEUTRAL_LEVEL), 6);
+    expect(f[0]).toBeGreaterThanOrEqual(0);
+    expect(f[0]).toBeLessThanOrEqual(1);
   });
 
-  it("gain interpolates and stays clamped to [0,1]", () => {
-    const f = new Float32Array([0.2, 0.2]);
-    relaxTowardNeutral(f, new Float32Array([0.5, 0.5]), 2);
-    // gain 2 -> effective w = 0, i.e. fully neutral.
-    expect(f[0]).toBeCloseTo(NEUTRAL_LEVEL, 6);
-    const g = new Float32Array([0.99]);
-    relaxTowardNeutral(g, new Float32Array([0]), 5); // effective w = -4
-    expect(g[0]).toBeGreaterThanOrEqual(0);
-    expect(g[0]).toBeLessThanOrEqual(1);
+  it("treats a non-finite weight as no relaxation", () => {
+    const f = new Float32Array([0.2]);
+    relaxTowardNeutral(f, new Float32Array([NaN]));
+    expect(f[0]).toBeCloseTo(0.2, 6);
   });
 
   it("forces the neutral value outside the display mask", () => {
@@ -323,34 +323,99 @@ describe("productionPhaseMask", () => {
     headerScale: 2,
   };
   const status = resolveProduction(vol);
-  const base = { scaleFactor: 1, relax: false, relaxGain: 1, neutralOutside: false };
+  // resolveProduction recovers the strength from the header m and the reduction,
+  // so this is the strength the "recon" here ran at and the mask it produced.
+  const shipped = status.strength as number;
 
-  it("reduces to the stock tanh mask with the relaxation off", () => {
-    const got = productionPhaseMask(vol, status, base);
+  it("reproduces the shipped mask at the shipped strength, relaxation off", () => {
+    const got = productionPhaseMask(vol, status, {
+      iceStrength: shipped,
+      relax: false,
+    });
     const want = tanhPhaseMask(field, 2);
-    for (let i = 0; i < got.length; i++) expect(got[i]).toBeCloseTo(want[i], 6);
+    for (let i = 0; i < 4; i++) expect(got[i]).toBeCloseTo(want[i], 6);
   });
 
-  it("applies the exported weight and the display mask when asked", () => {
+  it("always neutralises outside the display mask", () => {
+    // Not a mode: leaving out-of-brain phase to modulate the background is what
+    // the recon exists to prevent, so there is no switch for it.
     const got = productionPhaseMask(vol, status, {
-      ...base,
-      relax: true,
-      neutralOutside: true,
+      iceStrength: shipped,
+      relax: false,
     });
-    const stock = tanhPhaseMask(field, 2);
-    // voxel 2 is relaxed halfway toward the neutral level
-    expect(got[2]).toBeCloseTo(NEUTRAL_LEVEL + 0.5 * (stock[2] - NEUTRAL_LEVEL), 6);
-    // voxels 4 and 5 are outside the display mask
     expect(got[4]).toBe(1);
     expect(got[5]).toBe(1);
-    // voxel 0 is untouched by either
-    expect(got[0]).toBeCloseTo(stock[0], 6);
   });
 
-  it("scaleFactor is equivalent to dividing the strength", () => {
-    const half = productionPhaseMask(vol, status, { ...base, scaleFactor: 0.5 });
+  it("applies the exported weight when the relaxation is on", () => {
+    const off = productionPhaseMask(vol, status, {
+      iceStrength: shipped,
+      relax: false,
+    });
+    const on = productionPhaseMask(vol, status, {
+      iceStrength: shipped,
+      relax: true,
+    });
+    // voxel 2 carries w = 0.5, so it moves halfway to the neutral level
+    expect(on[2]).toBeCloseTo(NEUTRAL_LEVEL + 0.5 * (off[2] - NEUTRAL_LEVEL), 6);
+    // and it is the ONLY voxel that moves - w = 1 is the identity everywhere else
+    for (const i of [0, 1, 3, 4, 5]) expect(on[i]).toBeCloseTo(off[i], 6);
+    expect(on[2]).not.toBeCloseTo(off[2], 6);
+  });
+
+  it("halving the strength halves the scale", () => {
+    const half = productionPhaseMask(vol, status, {
+      iceStrength: shipped * 2,
+      relax: false,
+    });
     const want = tanhPhaseMask(field, 1);
-    for (let i = 0; i < half.length; i++) expect(half[i]).toBeCloseTo(want[i], 6);
+    for (let i = 0; i < 4; i++) expect(half[i]).toBeCloseTo(want[i], 6);
+  });
+});
+
+describe("scaleAtStrength", () => {
+  const field = new Float32Array([0.5, 1, 1.5, 2, 2.5, 3]);
+  const ones = new Float32Array([1, 1, 1, 1, 1, 1]);
+
+  it("pivots on the recon's own strength when both are known", () => {
+    const wm = weightedMedianScale(field, ones, ones);
+    const m15 = scaleFromStrength(wm, 15, "ice");
+    const status = resolveProduction({
+      field,
+      voxelQuality: ones,
+      estimatorMask: ones,
+      headerScale: m15,
+    });
+    expect(scaleAtStrength(status, 15)).toBeCloseTo(m15, 9);
+    expect(scaleAtStrength(status, 30)).toBeCloseTo(m15 / 2, 9);
+  });
+
+  it("converts a Julia-convention strength to ICE units before pivoting", () => {
+    const wm = weightedMedianScale(field, ones, ones);
+    const m = scaleFromStrength(wm, 1.5, "julia");
+    const status = resolveProduction({
+      field,
+      voxelQuality: ones,
+      estimatorMask: ones,
+      declaredStrength: 1.5,
+      convention: "julia",
+    });
+    // Julia 1.5 IS ICE 15, so asking for ICE 15 must return the same scale.
+    expect(scaleAtStrength(status, 15)).toBeCloseTo(m, 6);
+  });
+
+  it("falls back to a relative pivot when only m is known", () => {
+    const status = resolveProduction({ field, headerScale: 8 });
+    expect(status.strength).toBeNull();
+    // The slider's own default position reproduces the shipped scale, so the
+    // viewer still opens on the recon's mask; away from it, it is relative only.
+    expect(scaleAtStrength(status, DEFAULT_SLIDER_ICE_STRENGTH)).toBeCloseTo(8, 9);
+    expect(scaleAtStrength(status, DEFAULT_SLIDER_ICE_STRENGTH * 2)).toBeCloseTo(4, 9);
+  });
+
+  it("maps the slider from CLEAR-SWI.jl units to ICE's", () => {
+    expect(iceStrengthOf(1.5)).toBe(15);
+    expect(iceStrengthOf(4)).toBe(DEFAULT_SLIDER_ICE_STRENGTH);
   });
 });
 
