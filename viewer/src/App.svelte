@@ -489,6 +489,7 @@
       relaxMethod: params.relaxMethod,
       shellStrength: params.shellStrength,
       shellSizeMm: params.shellSizeMm,
+      magnitudeGate: params.magnitudeGate,
       // Only read (depend on) mipSlices when the mIP view is active, so changing
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,

@@ -78,6 +78,16 @@
   );
   const usingShell = $derived(params.relaxMethod === "vqShell");
 
+  /** The magnitude-gate switch is only meaningful when the export carries both
+   *  forms of the weight. */
+  const gateSwitchable = $derived(
+    !!(production?.hasMagnitudeGate && production?.canDisableMagnitudeGate),
+  );
+  /** With the gate off the preview matches no ICE setting - ICE always applies
+   *  it - so the wipParam claim has to be withdrawn, exactly as it is for the
+   *  viewer-only shell method. */
+  const transfersToIce = $derived(!usingShell && params.magnitudeGate);
+
   /** "Strong" is the ungated weight, so it needs the ungated weight. ICE does not
    *  export it yet; without it the option stays visible but disabled, because
    *  silently substituting the gated weight would be a different image wearing
@@ -303,9 +313,11 @@
                 {/each}
               </select>
             </label>
-            <p class="subhint">
-              ICE <code>relaxation mode = {RELAXATION_WIP[params.relaxation]}</code>
-            </p>
+            {#if transfersToIce}
+              <p class="subhint">
+                ICE <code>relaxation mode = {RELAXATION_WIP[params.relaxation]}</code>
+              </p>
+            {/if}
           {:else}
             <label class="ctl slider">
               Strength
@@ -347,6 +359,23 @@
               No option can create a bright artefact: every one of them, this
               included, moves the mask only toward the neutral tissue level.
             </p>
+          {/if}
+
+          {#if gateSwitchable}
+            <label
+              class="ctl checkbox"
+              title="The magnitude gate keeps genuinely low-signal voxels dark, which is what protects punctate findings. Unticking it drops that term and shows on the image exactly what it was holding back. No ICE setting does this."
+            >
+              <input type="checkbox" bind:checked={params.magnitudeGate} />
+              magnitude gating
+            </label>
+            {#if !params.magnitudeGate}
+              <p class="subhint warnline">
+                Diagnostic - <b>no ICE setting does this</b>, so nothing here
+                transfers to the scanner. Turning it off clears more of the dark
+                border shell and costs punctate contrast in that shell.
+              </p>
+            {/if}
           {/if}
         {/if}
 

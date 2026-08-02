@@ -351,6 +351,7 @@ describe("SwiPipeline", () => {
     relaxMethod: "ice",
     shellStrength: 0.8,
     shellSizeMm: 10,
+    magnitudeGate: true,
     ...over,
   });
 

@@ -9,6 +9,7 @@ import {
   applyNeutralOutside,
   borderShell,
   DEFAULT_SWI_PARAMS,
+  reliabilityTerm,
   clusteringGate,
   reliabilityFromVoxelQuality,
   releaseExtendedLowSignal,
@@ -877,7 +878,11 @@ describe("the viewer-only voxelquality shell method", () => {
       pixdimMm: pd,
     };
     const f = new Float32Array(n).fill(0.2);
-    expect(resolveProduction({ ...v, headerScale: 1 }).canVqShell).toBe(true);
+    const st = resolveProduction({ ...v, headerScale: 1 });
+    expect(st.canVqShell).toBe(true);
+    // No magnitude gate exists in a voxelquality-only export, so the weight is
+    // reliability alone whatever the control says - and the status says so.
+    expect(st.hasMagnitudeGate).toBe(false);
     const w = relaxationWeightFor(v, "balanced", f, "vqShell", 1, 6);
     expect(w).not.toBeNull();
     expect((w as Float32Array)[idx(20, 20, 1)]).toBe(1); // interior untouched
@@ -926,5 +931,115 @@ describe("the defaults the viewer opens with", () => {
     expect(DEFAULT_SWI_PARAMS.magCombine).toBe("SNR");
     expect(DEFAULT_SWI_PARAMS.softplus).toBe(true);
     expect(DEFAULT_SWI_PARAMS.correctSensitivity).toBe(true);
+  });
+});
+
+describe("the magnitude-gate switch", () => {
+  const nx = 24, ny = 24, nz = 2;
+  const dims: [number, number, number] = [nx, ny, nz];
+  const pd: [number, number, number] = [1, 1, 1];
+  const n = nx * ny * nz;
+  const idx = (x: number, y: number, z: number) => z * nx * ny + y * nx + x;
+  const mask = new Float32Array(n).fill(1);
+
+  /** Reliability says "relax everywhere"; the magnitude gate says "keep this
+   *  patch dark". They disagree, which is the only interesting case. */
+  const wVq = new Float32Array(n);
+  const wKeep = new Float32Array(n);
+  for (let z = 0; z < nz; z++) {
+    for (let y = 6; y < 12; y++) for (let x = 6; x < 12; x++) wKeep[idx(x, y, z)] = 1;
+  }
+  const base = {
+    field: new Float32Array(n),
+    displayMask: mask,
+    weightVq: wVq,
+    weightKeepDark: wKeep,
+    dims,
+    pixdimMm: pd,
+  };
+  const dark = new Float32Array(n).fill(0.1); // extended darkness: gate wide open
+
+  it("defaults to protection ON", () => {
+    expect(DEFAULT_SWI_PARAMS.magnitudeGate).toBe(true);
+  });
+
+  it("gate on keeps the protected patch pinned; gate off releases it", () => {
+    const on = relaxationWeightFor(base, "balanced", dark, "ice", 1, 10, true) as Float32Array;
+    const off = relaxationWeightFor(base, "balanced", dark, "ice", 1, 10, false) as Float32Array;
+    // Inside the patch the gate is what holds w up.
+    expect(on[idx(9, 9, 0)]).toBeGreaterThan(0.9);
+    expect(off[idx(9, 9, 0)]).toBeLessThan(0.2);
+    // Outside it the two agree - the gate was not doing anything there.
+    expect(on[idx(20, 20, 0)]).toBeCloseTo(off[idx(20, 20, 0)], 5);
+  });
+
+  it("gate off is exactly the reliability term entering the max alone", () => {
+    expect(ungatedWeight(base, false)).toBe(wVq);
+    expect(ungatedWeight(base, true)).not.toBe(wVq);
+    // and the max with the gate on is what PhaseTrustWeight holds
+    const maxed = ungatedWeight(base, true) as Float32Array;
+    for (let i = 0; i < n; i++) {
+      expect(maxed[i]).toBeCloseTo(Math.max(wVq[i], wKeep[i]), 6);
+    }
+  });
+
+  it("never invents an ICE weight for a folder that has none", () => {
+    // The gate-off path must not make Strong/Balanced available on a
+    // voxelquality-only export just because a reliability term can be rebuilt.
+    const vqOnly = {
+      field: new Float32Array(n),
+      displayMask: mask,
+      voxelQuality: new Float32Array(n).fill(0.1),
+      dims,
+      pixdimMm: pd,
+      headerScale: 1,
+    };
+    expect(resolveProduction(vqOnly).hasMagnitudeGate).toBe(false);
+    expect(resolveProduction(vqOnly).hasPhaseTrustWeight).toBe(false);
+  });
+
+  it("the shell method honours the gate too", () => {
+    // Needs a mask with a real border: one that fills the array has no edge, so
+    // `borderShell` is correctly zero everywhere and there is nothing to see.
+    const bordered = new Float32Array(n);
+    const keep = new Float32Array(n);
+    for (let z = 0; z < nz; z++) {
+      for (let y = 4; y < 20; y++) {
+        for (let x = 4; x < 20; x++) {
+          bordered[idx(x, y, z)] = 1;
+          if (y < 8 && x < 8) keep[idx(x, y, z)] = 1; // protected, in the shell
+        }
+      }
+    }
+    const v = { ...base, displayMask: bordered, weightKeepDark: keep };
+    const on = relaxationWeightFor(v, "balanced", dark, "vqShell", 1, 6, true) as Float32Array;
+    const off = relaxationWeightFor(v, "balanced", dark, "vqShell", 1, 6, false) as Float32Array;
+    // In the protected corner the gate is what holds the weight up.
+    expect(on[idx(5, 5, 0)]).toBeGreaterThan(off[idx(5, 5, 0)] + 0.2);
+    // Elsewhere in the shell the two agree - the gate was inactive there.
+    expect(on[idx(16, 5, 0)]).toBeCloseTo(off[idx(16, 5, 0)], 5);
+    // The bound survives either way.
+    expect(on[idx(12, 12, 0)]).toBe(1);
+    expect(off[idx(12, 12, 0)]).toBe(1);
+  });
+
+  it("Extended collapses onto Balanced when the gate is off", () => {
+    // With no w_keepdark in the weight there is nothing to extent-gate.
+    const ext = relaxationWeightFor(base, "extended", dark, "ice", 1, 10, false) as Float32Array;
+    const bal = relaxationWeightFor(base, "balanced", dark, "ice", 1, 10, false) as Float32Array;
+    for (let i = 0; i < n; i++) expect(ext[i]).toBeCloseTo(bal[i], 6);
+  });
+
+  it("reliabilityTerm prefers the export and rebuilds only when it must", () => {
+    expect(reliabilityTerm(base)).toBe(wVq);
+    const rebuilt = reliabilityTerm({
+      field: new Float32Array(n),
+      voxelQuality: new Float32Array(n).fill(0.9),
+      dims,
+      pixdimMm: pd,
+    });
+    expect(rebuilt).not.toBeNull();
+    expect((rebuilt as Float32Array)[idx(12, 12, 0)]).toBeCloseTo(1, 5);
+    expect(reliabilityTerm({ field: new Float32Array(n) })).toBeNull();
   });
 });

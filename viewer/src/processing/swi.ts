@@ -69,6 +69,17 @@ export interface SwiParams {
   shellStrength: number;
   /** `vqShell` only: shell width in mm, measured inward from the mask edge. */
   shellSizeMm: number;
+  /**
+   * The magnitude gate (`w_keepdark`), the term that keeps genuine signal
+   * dropout dark. TRUE is the safe state and the default. Turning it off drops
+   * `w_keepdark` out of the weight, leaving `w_vq` alone, which shows on the
+   * image exactly what that term was protecting.
+   *
+   * **A preview with this off does not correspond to any ICE setting** - ICE
+   * always applies the gate - so the UI must withdraw its `wipParam` claim while
+   * it is off.
+   */
+  magnitudeGate: boolean;
 }
 
 /** The border-correction family. `ice` transfers to the scanner; `vqShell` does
@@ -110,6 +121,9 @@ export const DEFAULT_SWI_PARAMS: SwiParams = {
   relaxMethod: "ice",
   shellStrength: DEFAULT_SHELL_STRENGTH,
   shellSizeMm: DEFAULT_SHELL_SIZE_MM,
+  // Protection ON. Turning it off is a diagnostic, and it makes the preview
+  // correspond to no ICE setting at all.
+  magnitudeGate: true,
 };
 
 /**
@@ -1118,8 +1132,9 @@ function maxOf(a: Float32Array, b: Float32Array): Float32Array {
 //     whatever the other terms do. ICE's Balanced has no such guarantee - it
 //     relies on the clustering gate happening not to fire in the interior.
 //
-//  2. **No magnitude gate, so no 7.5 mm masked bias field anywhere.** It needs
-//     only the voxelquality and the mask.
+//  2. **No 7.5 mm masked bias field anywhere.** It needs only the voxelquality
+//     and the mask, plus the magnitude term when the gate is left on. It
+//     honours the same `magnitudeGate` switch as the ICE modes, ON by default.
 //
 // Limitation: inside the border shell `w_vq` alone does not separate a focal
 // low-signal finding from interface artefact - both have low voxelquality
@@ -1412,6 +1427,15 @@ export interface ProductionStatus {
    *  and a reliability term, either exported or rebuildable from the raw
    *  voxelquality. */
   canVqShell: boolean;
+  /** True when the magnitude gate can be switched off, which needs the
+   *  reliability term on its own - `_Romeo_PhaseTrustWeight` is already the max
+   *  and cannot be taken apart. */
+  canDisableMagnitudeGate: boolean;
+  /** True when a magnitude gate is present in this export at all. False on a
+   *  voxelquality-only folder, where the weight is reliability alone whatever
+   *  the control says - the UI hides the control rather than let it look
+   *  effective. */
+  hasMagnitudeGate: boolean;
   hasDisplayMask: boolean;
   /** The strength ICE recorded on the series (`ImageTypeText`, `STRENGTH_<n>`)
    *  or CLEAR-SWI.jl wrote to `settings_swi.txt`. Authoritative when present. */
@@ -1521,7 +1545,9 @@ export function resolveProduction(v: ProductionVolumes): ProductionStatus {
       !!(v.weightVq && v.weightKeepDark && v.displayMask && v.dims) &&
       v.sourceRelaxation !== 4,
     sourceRelaxation: v.sourceRelaxation ?? null,
-    canVqShell: !!(v.displayMask && v.dims && (v.weightVq || v.voxelQuality)),
+  canVqShell: !!(v.displayMask && v.dims && (v.weightVq || v.voxelQuality)),
+    canDisableMagnitudeGate: !!(v.weightVq || (v.voxelQuality && v.dims)),
+    hasMagnitudeGate: !!(v.phaseTrustWeight || v.weightKeepDark),
     hasDisplayMask: !!v.displayMask,
     relaxActive,
   };
@@ -1586,6 +1612,9 @@ export interface ProductionParams {
   /** `vqShell` only. */
   shellStrength?: number;
   shellSizeMm?: number;
+  /** Include the magnitude gate in the weight. Defaults to true, the safe
+   *  state; false is a diagnostic that no ICE setting reproduces. */
+  magnitudeGate?: boolean;
 }
 
 /**
@@ -1599,7 +1628,23 @@ export interface ProductionParams {
  *                ungated one is absent, which is only valid at the strength the
  *                run used.
  */
-export function ungatedWeight(v: ProductionVolumes): Float32Array | null {
+/** The phase-reliability term on its own, exported or rebuilt from the raw
+ *  voxelquality. This is the weight with the magnitude gate switched off. */
+export function reliabilityTerm(v: ProductionVolumes): Float32Array | null {
+  if (v.weightVq) return v.weightVq;
+  if (v.voxelQuality && v.dims) {
+    return reliabilityFromVoxelQuality(v.voxelQuality, v.dims, v.pixdimMm ?? [1, 1, 1]);
+  }
+  return null;
+}
+
+export function ungatedWeight(
+  v: ProductionVolumes,
+  magnitudeGate = true,
+): Float32Array | null {
+  // Gate off: `w_vq` alone. `_Romeo_PhaseTrustWeight` is already the max and
+  // cannot be taken apart, so this needs the reliability term separately.
+  if (!magnitudeGate) return reliabilityTerm(v);
   if (v.phaseTrustWeight) return v.phaseTrustWeight;
   // The two terms recombine into exactly what `_Romeo_PhaseTrustWeight` holds,
   // so a folder carrying the split does not also need the combined series.
@@ -1614,6 +1659,7 @@ export function relaxationWeightFor(
   method: RelaxMethod = "ice",
   shellStrength = 1,
   shellSizeMm = 10,
+  magnitudeGate = true,
 ): Float32Array | null {
   if (mode === "off") return null;
   const dims = v.dims;
@@ -1621,20 +1667,25 @@ export function relaxationWeightFor(
   const pd = v.pixdimMm ?? [1, 1, 1];
 
   if (method === "vqShell") {
-    // Viewer-only. Needs the reliability term and the mask, nothing else - no
-    // magnitude gate, no clustering gate, no phase mask.
+    // Viewer-only. Needs a reliability term and the mask, and no clustering gate
+    // or phase mask at all.
     if (!mask || !dims) return null;
-    const wVq =
-      v.weightVq ?? (v.voxelQuality
-        ? reliabilityFromVoxelQuality(v.voxelQuality, dims, pd)
-        : null);
-    if (!wVq) return null;
-    return vqShellWeight(wVq, borderShell(mask, dims, pd, shellSizeMm), shellStrength);
+    // Gate on where the export allows it, reliability-only otherwise. The
+    // fallback is scoped to this branch on purpose: `ungatedWeight` must NOT
+    // invent a weight for the ICE modes on a folder that has no ICE weight.
+    // `ProductionStatus.hasMagnitudeGate` says which of the two happened.
+    const base = magnitudeGate
+      ? (ungatedWeight(v, true) ?? reliabilityTerm(v))
+      : reliabilityTerm(v);
+    if (!base) return null;
+    return vqShellWeight(base, borderShell(mask, dims, pd, shellSizeMm), shellStrength);
   }
 
-  if (mode === "extended") {
+  if (mode === "extended" && magnitudeGate) {
     // Needs the terms separately: the `max` in the combined weight cannot be
     // taken apart, which is the whole reason ICE exports them individually.
+    // With the magnitude gate off there is no `w_keepdark` in the weight to
+    // extent-gate, so Extended collapses onto Balanced and falls through below.
     if (!v.weightVq || !v.weightKeepDark || !mask || !dims) return null;
     const released = releaseExtendedLowSignal(v.weightKeepDark, mask, dims, pd);
     return clusteringGate(
@@ -1646,7 +1697,7 @@ export function relaxationWeightFor(
     );
   }
 
-  const wPre = ungatedWeight(v);
+  const wPre = ungatedWeight(v, magnitudeGate);
   if (mode === "strong") {
     // ICE smooths and mask-clips the weight before using it, whichever mode
     // produced it - returning the raw ungated array here was measurably wrong.
@@ -1683,6 +1734,7 @@ export function productionPhaseMask(
     p.method ?? "ice",
     p.shellStrength ?? DEFAULT_SHELL_STRENGTH,
     p.shellSizeMm ?? DEFAULT_SHELL_SIZE_MM,
+    p.magnitudeGate ?? true,
   );
   if (w) relaxTowardNeutral(f, w);
   if (v.displayMask) applyNeutralOutside(f, v.displayMask);
@@ -1863,7 +1915,7 @@ export class SwiPipeline {
   }
 
   private prodMaskKey(p: SwiParams): string {
-    return `${p.phaseStrength}:${p.relaxation}:${p.relaxMethod}:${p.shellStrength}:${p.shellSizeMm}`;
+    return `${p.phaseStrength}:${p.relaxation}:${p.relaxMethod}:${p.shellStrength}:${p.shellSizeMm}:${p.magnitudeGate}`;
   }
 
   /**
@@ -1890,6 +1942,7 @@ export class SwiPipeline {
         method: p.relaxMethod,
         shellStrength: p.shellStrength,
         shellSizeMm: p.shellSizeMm,
+        magnitudeGate: p.magnitudeGate,
       },
     );
     this.prodMaskCache = { key, data };
