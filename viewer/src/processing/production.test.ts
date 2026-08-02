@@ -8,6 +8,7 @@ import { describe, it, expect } from "vitest";
 import {
   applyNeutralOutside,
   borderShell,
+  DEFAULT_SWI_PARAMS,
   clusteringGate,
   reliabilityFromVoxelQuality,
   releaseExtendedLowSignal,
@@ -900,5 +901,28 @@ describe("the viewer-only voxelquality shell method", () => {
     const bare = { field: new Float32Array(n), dims, pixdimMm: pd };
     expect(resolveProduction({ ...bare, headerScale: 1 }).canVqShell).toBe(false);
     expect(relaxationWeightFor(bare, "balanced", f, "vqShell", 1, 6)).toBeNull();
+  });
+});
+
+describe("the defaults the viewer opens with", () => {
+  // These are product decisions, not implementation detail, and one of them has
+  // already been lost once to an edit whose anchor silently matched nothing.
+  it("has the border correction OFF, matching ICE's unset relaxation mode", () => {
+    expect(DEFAULT_SWI_PARAMS.relaxation).toBe("off");
+  });
+
+  it("defaults to the ICE family, whose settings transfer to the scanner", () => {
+    expect(DEFAULT_SWI_PARAMS.relaxMethod).toBe("ice");
+  });
+
+  it("carries the swept shell defaults", () => {
+    expect(DEFAULT_SWI_PARAMS.shellStrength).toBe(1);
+    expect(DEFAULT_SWI_PARAMS.shellSizeMm).toBe(10);
+  });
+
+  it("reproduces the recon's magnitude handling out of the box", () => {
+    expect(DEFAULT_SWI_PARAMS.magCombine).toBe("SNR");
+    expect(DEFAULT_SWI_PARAMS.softplus).toBe(true);
+    expect(DEFAULT_SWI_PARAMS.correctSensitivity).toBe(true);
   });
 });

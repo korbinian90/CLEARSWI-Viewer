@@ -16,8 +16,7 @@
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
   import {
-    DEFAULT_SHELL_SIZE_MM,
-    DEFAULT_SHELL_STRENGTH,
+    DEFAULT_SWI_PARAMS,
     type ProductionStatus,
     type SwiParams,
   } from "./processing/swi";
@@ -77,29 +76,7 @@
   const effectiveColormap = $derived(colormapOverride || activeDefaultColormap);
 
   // ---- recomputation state -------------------------------------------------
-  let params = $state<SwiParams>({
-    magCombine: "SNR",
-    echoIndex: 0,
-    // CLEAR-SWI defaults: the recon always softplus-scales and
-    // projects 8 slices, so the out-of-the-box recompute matches `_CLEAR-SWI`.
-    softplus: true,
-    phaseStrength: 4,
-    phaseType: "tanh",
-    mipSlices: 8,
-    // On by default: when the sensitivity field is recoverable, reproduce the
-    // recon's corrected magnitude. A no-op when no field is available.
-    correctSensitivity: true,
-    // OFF by default, matching ICE (an unset relaxation mode now means off). The
-    // dark border band this corrects for is scan-dependent, and the correction
-    // costs contrast on punctate findings, so it is not a price to pay on every
-    // scan - it is switched on when the band is actually there.
-    relaxation: "off",
-    // The ICE family by default: its settings transfer to the scanner, and the
-    // viewer-only shell method deliberately does not.
-    relaxMethod: "ice",
-    shellStrength: DEFAULT_SHELL_STRENGTH,
-    shellSizeMm: DEFAULT_SHELL_SIZE_MM,
-  });
+  let params = $state<SwiParams>({ ...DEFAULT_SWI_PARAMS });
   /** Provenance of the folder, and the settings it declares. */
   let juliaFolder = $state(false);
   let declaredStrength = $state<number | null>(null);

@@ -76,6 +76,43 @@ export interface SwiParams {
 export type RelaxMethod = "ice" | "vqShell";
 
 /**
+ * Defaults for the viewer-only shell method. `strength` 1.0 (full) takes the
+ * mask to the same neutral level ICE's own blend reaches wherever its weight is
+ * 0. `size` 10 mm covers the dark border band without reaching far enough
+ * inward to weaken the bounded-shell property that is the point of the method.
+ */
+export const DEFAULT_SHELL_STRENGTH = 1;
+export const DEFAULT_SHELL_SIZE_MM = 10;
+
+/**
+ * The parameter set the viewer opens with. Kept here rather than inline in
+ * App.svelte so it is unit-testable: a defaults change is a product decision
+ * (see the border correction below), and one has already been lost once to an
+ * edit that silently matched nothing.
+ */
+export const DEFAULT_SWI_PARAMS: SwiParams = {
+  magCombine: "SNR",
+  echoIndex: 0,
+  // The recon always softplus-scales and projects 8 slices, so the
+  // out-of-the-box recompute matches `_CLEAR-SWI`.
+  softplus: true,
+  phaseStrength: 4,
+  phaseType: "tanh",
+  mipSlices: 8,
+  // On when a sensitivity field is recoverable; a no-op otherwise.
+  correctSensitivity: true,
+  // OFF, matching ICE (an unset relaxation mode now means off). The dark border
+  // band this corrects for is scan-dependent and the correction costs contrast
+  // on punctate findings, so it is not a price to pay on every scan.
+  relaxation: "off",
+  // The ICE family by default: its settings transfer to the scanner, and the
+  // viewer-only shell method deliberately does not.
+  relaxMethod: "ice",
+  shellStrength: DEFAULT_SHELL_STRENGTH,
+  shellSizeMm: DEFAULT_SHELL_SIZE_MM,
+};
+
+/**
  * ICE's relaxation mode, using the words the recon logs
  * and the values a user takes to the scanner:
  *
@@ -1176,14 +1213,7 @@ export function reliabilityFromVoxelQuality(
   return out;
 }
 
-/**
- * Defaults for the viewer-only shell method. `strength` 1.0 (full) takes the
- * mask to the same neutral level ICE's own blend reaches wherever its weight is
- * 0. `size` 10 mm covers the dark border band without reaching far enough
- * inward to weaken the bounded-shell property that is the point of the method.
- */
-export const DEFAULT_SHELL_STRENGTH = 1;
-export const DEFAULT_SHELL_SIZE_MM = 10;
+
 
 const VQ_SIGMA_MM = 1.5;
 const VQ_LO = 0.35;
