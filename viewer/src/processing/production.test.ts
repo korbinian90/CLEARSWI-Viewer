@@ -8,7 +8,9 @@ import { describe, it, expect } from "vitest";
 import {
   applyNeutralOutside,
   clusteringGate,
+  releaseExtendedLowSignal,
   relaxationWeightFor,
+  ungatedWeight,
   smoothInPlane,
   DEFAULT_SLIDER_ICE_STRENGTH,
   iceStrengthOf,
@@ -610,5 +612,126 @@ describe("relaxationWeightFor", () => {
 
   it("balanced falls back to the recon's exported weight without it", () => {
     expect(relaxationWeightFor(base, "balanced", f)).toBe(base.relaxWeight);
+  });
+});
+
+describe("releaseExtendedLowSignal", () => {
+  const nx = 24, ny = 24, nz = 2;
+  const dims: [number, number, number] = [nx, ny, nz];
+  const pd: [number, number, number] = [1, 1, 1];
+  const n = nx * ny * nz;
+  const mask = new Float32Array(n).fill(1);
+  const idx = (x: number, y: number, z: number) => z * nx * ny + y * nx + x;
+
+  /** w_keepdark = 1 (saturated, i.e. norm_mag <= mag_lo) over an extended patch
+   *  and at one isolated spot; 0 elsewhere. */
+  function keepDark(): Float32Array {
+    const k = new Float32Array(n);
+    for (let z = 0; z < nz; z++) {
+      for (let y = 3; y < 11; y++) for (let x = 3; x < 11; x++) k[idx(x, y, z)] = 1;
+      k[idx(19, 19, z)] = 1;
+    }
+    return k;
+  }
+
+  it("releases the extended patch and keeps the isolated spot protected", () => {
+    const out = releaseExtendedLowSignal(keepDark(), mask, dims, pd);
+    expect(out[idx(7, 7, 0)]).toBeLessThan(0.2); // shell: protection withdrawn
+    expect(out[idx(19, 19, 0)]).toBeGreaterThan(0.8); // focal: protection kept
+  });
+
+  it("never increases the gate", () => {
+    const k = keepDark();
+    const out = releaseExtendedLowSignal(k, mask, dims, pd);
+    for (let i = 0; i < n; i++) expect(out[i]).toBeLessThanOrEqual(k[i] + 1e-6);
+  });
+
+  it("reads the low-magnitude indicator off the saturation of w_keepdark", () => {
+    // The identity the design leans on: w_keepdark = 1 - ramp(norm_mag, lo, hi),
+    // so `norm_mag <= lo` is exactly `w_keepdark == 1`. A partially-gated voxel
+    // (0 < w < 1) is NOT low-magnitude and must not count toward the density.
+    const partial = new Float32Array(n).fill(0.9); // high, but not saturated
+    const out = releaseExtendedLowSignal(partial, mask, dims, pd);
+    for (let i = 0; i < n; i++) expect(out[i]).toBeCloseTo(0.9, 5);
+  });
+
+  it("tolerates the uint12 export quantisation of a saturated value", () => {
+    // 4095/4095 = 1 exactly, but a value that rounds to 4095 is within half a
+    // step; both must read as saturated.
+    const k = new Float32Array(n).fill(1 - 0.4 / 4095);
+    const out = releaseExtendedLowSignal(k, mask, dims, pd);
+    let anyReleased = false;
+    for (let i = 0; i < n; i++) if (out[i] < 0.5) anyReleased = true;
+    expect(anyReleased).toBe(true);
+  });
+});
+
+describe("ungatedWeight and the extended mode", () => {
+  const n = 24 * 24 * 2;
+  const dims: [number, number, number] = [24, 24, 2];
+  const base = {
+    field: new Float32Array(n),
+    displayMask: new Float32Array(n).fill(1),
+    dims,
+    pixdimMm: [1, 1, 1] as [number, number, number],
+  };
+  const f = new Float32Array(n).fill(0.2);
+
+  it("rebuilds the combined weight from the two terms", () => {
+    const vq = new Float32Array(n).fill(0.2);
+    const kd = new Float32Array(n).fill(0.7);
+    const w = ungatedWeight({ ...base, weightVq: vq, weightKeepDark: kd });
+    expect(w).not.toBeNull();
+    for (let i = 0; i < n; i++) expect((w as Float32Array)[i]).toBeCloseTo(0.7, 6);
+  });
+
+  it("prefers an explicitly exported combined weight", () => {
+    const pre = new Float32Array(n).fill(0.5);
+    const w = ungatedWeight({
+      ...base,
+      phaseTrustWeight: pre,
+      weightVq: new Float32Array(n).fill(0.1),
+      weightKeepDark: new Float32Array(n).fill(0.9),
+    });
+    expect(w).toBe(pre);
+  });
+
+  it("makes Strong available from the two terms alone", () => {
+    const v = {
+      ...base,
+      weightVq: new Float32Array(n).fill(0.2),
+      weightKeepDark: new Float32Array(n).fill(0.3),
+    };
+    expect(resolveProduction({ ...v, headerScale: 1 }).hasPhaseTrustWeight).toBe(true);
+    expect(resolveProduction({ ...v, headerScale: 1 }).hasWeightTerms).toBe(true);
+    expect(relaxationWeightFor(v, "strong", f)).not.toBeNull();
+  });
+
+  it("refuses extended without the terms split apart", () => {
+    const v = { ...base, phaseTrustWeight: new Float32Array(n).fill(0.3) };
+    expect(resolveProduction({ ...v, headerScale: 1 }).hasWeightTerms).toBe(false);
+    expect(relaxationWeightFor(v, "extended", f)).toBeNull();
+  });
+
+  it("extended relaxes at least as much as balanced", () => {
+    // Same inputs, and the only difference is that the magnitude gate is stood
+    // down over the extended patch - so w can only move down (more relaxation).
+    const nx = 24;
+    const idx = (x: number, y: number, z: number) => z * nx * 24 + y * nx + x;
+    const vq = new Float32Array(n); // reliability says "relax everywhere"
+    const kd = new Float32Array(n);
+    for (let z = 0; z < 2; z++) {
+      for (let y = 3; y < 15; y++) for (let x = 3; x < 15; x++) kd[idx(x, y, z)] = 1;
+    }
+    const dark = new Float32Array(n).fill(0.1); // extended darkness: gate open
+    const v = { ...base, weightVq: vq, weightKeepDark: kd };
+    const bal = relaxationWeightFor(v, "balanced", dark) as Float32Array;
+    const ext = relaxationWeightFor(v, "extended", dark) as Float32Array;
+    let moved = 0;
+    for (let i = 0; i < n; i++) {
+      expect(ext[i]).toBeLessThanOrEqual(bal[i] + 1e-5);
+      if (ext[i] < bal[i] - 0.05) moved++;
+    }
+    expect(moved).toBeGreaterThan(0);
   });
 });

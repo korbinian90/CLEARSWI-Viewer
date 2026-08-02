@@ -257,6 +257,8 @@
   const displayMaskItem = $derived.by(() => byRole("displayMask"));
   const relaxWeightItem = $derived.by(() => byRole("relaxWeight"));
   const phaseTrustWeightItem = $derived.by(() => byRole("phaseTrustWeight"));
+  const weightVqItem = $derived.by(() => byRole("weightVq"));
+  const weightKeepDarkItem = $derived.by(() => byRole("weightKeepDark"));
   // The shipped phase mask. Not a recompute input - it is the thing being
   // reproduced - but inverting it recovers the tanh scale without a header.
   const shippedMaskItem = $derived.by(
@@ -449,6 +451,8 @@
       displayMaskFile: displayMaskItem?.file,
       relaxWeightFile: relaxWeightItem?.file,
       phaseTrustWeightFile: phaseTrustWeightItem?.file,
+      weightVqFile: weightVqItem?.file,
+      weightKeepDarkFile: weightKeepDarkItem?.file,
       shippedMaskFile: shippedMaskItem?.file,
       declaredStrength,
       convention: juliaFolder ? "julia" : "ice",

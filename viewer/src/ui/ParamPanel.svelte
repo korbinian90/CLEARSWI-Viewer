@@ -71,6 +71,13 @@
    *  the wrong label. */
   const strongAvailable = $derived(!!production?.hasPhaseTrustWeight);
 
+  /** "Extended" needs the two terms of the weight separately - the max that
+   *  combines them cannot be undone. */
+  const extendedAvailable = $derived(!!production?.hasWeightTerms);
+
+  const modeAvailable = (m: RelaxationMode) =>
+    m === "strong" ? strongAvailable : m === "extended" ? extendedAvailable : true;
+
   const RELAXATIONS: { value: RelaxationMode; label: string; hint: string }[] = [
     {
       value: "off",
@@ -90,6 +97,15 @@
       hint:
         "The same weighting without the clustering gate: more artifact removal, " +
         "measurably less contrast on small round findings.",
+    },
+    {
+      value: "extended",
+      label: "Extended shell (experimental)",
+      hint:
+        "As Balanced, but the magnitude gate is stood down where the low-signal " +
+        "region is itself extended - which is what pins the dark border shell. " +
+        "This WEAKENS the protection of focal low-signal findings such as " +
+        "microbleeds, by design, and is unvalidated on cases that have them.",
     },
   ];
 
@@ -223,10 +239,10 @@
             {#each RELAXATIONS as o}
               <option
                 value={o.value}
-                disabled={o.value === "strong" && !strongAvailable}
+                disabled={!modeAvailable(o.value)}
                 title={o.hint}
               >
-                {o.label}{o.value === "strong" && !strongAvailable ? " (needs export)" : ""}
+                {o.label}{modeAvailable(o.value) ? "" : " (needs export)"}
               </option>
             {/each}
           </select>
@@ -242,9 +258,23 @@
         </p>
         {#if !strongAvailable}
           <p class="subhint">
-            Strong needs ICE's ungated <code>PhaseTrustWeight</code>, which is not
-            exported yet. It cannot be derived from the Balanced weight: the
-            clustering gate is not invertible.
+            Strong needs ICE's ungated <code>_Romeo_PhaseTrustWeight</code> (or the
+            two terms it is built from). It cannot be derived from the Balanced
+            weight: the clustering gate is not invertible.
+          </p>
+        {:else if !extendedAvailable}
+          <p class="subhint">
+            Extended shell needs the two weight terms separately
+            (<code>_Romeo_WeightVq</code> and <code>_Romeo_WeightKeepDark</code>);
+            their maximum cannot be taken apart.
+          </p>
+        {/if}
+        {#if params.relaxation === "extended"}
+          <p class="subhint warnline">
+            Experimental. This stands down the magnitude gate over extended
+            low-signal regions - the same mechanism that protects focal low-signal
+            findings such as microbleeds. Unvalidated on cases that have them; it
+            is a trade, not an improvement.
           </p>
         {/if}
         {#if balancedIsStale}

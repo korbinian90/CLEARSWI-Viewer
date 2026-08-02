@@ -108,6 +108,19 @@ describe("matchKind", () => {
     expect(idOf("mip_final")).toBe("clearswi_mip");
     expect(idOf("vq")).toBe("voxelquality");
     expect(idOf("vq_mask")).toBe("voxelquality_mask");
+    expect(idOf("w_vq")).toBe("weight_vq");
+    expect(idOf("w_keepdark")).toBe("weight_keepdark");
+  });
+
+  it("distinguishes the two relaxation terms by their full postfix", () => {
+    // They share the `_Romeo_Weight` stem, and their maximum is a third series.
+    expect(idOf("proto_Romeo_WeightVq")).toBe("weight_vq");
+    expect(idOf("proto_Romeo_WeightKeepDark")).toBe("weight_keepdark");
+    expect(idOf("proto_Romeo_PhaseTrustWeight")).toBe("phase_trust_weight");
+    // Truncated to the shared stem there is nothing to choose between them, and
+    // guessing would file a term as the wrong one; `matchKind` needs the whole
+    // postfix, so this simply does not match.
+    expect(idOf("proto_Romeo_Weight")).toBeNull();
   });
 
   it("returns null for a name with no catalogue signal", () => {
@@ -311,6 +324,31 @@ describe("classify: ICE DICOM export", () => {
     expect(role(`${PROTOCOL}_Romeo_Estimator_Mask`)).toBe("estimatorMask");
     expect(role(`${PROTOCOL}_Romeo_Mask`)).toBe("displayMask");
     expect(role(`${PROTOCOL}_CLEAR-SWI_relaxation_weight`)).toBe("relaxWeight");
+  });
+
+  it("keeps the two relaxation terms and their maximum in separate slots", () => {
+    // `_Romeo_WeightVq` and `_Romeo_WeightKeepDark` share the `_Romeo_Weight`
+    // stem, and `_Romeo_PhaseTrustWeight` is their max. All three ship together
+    // and none may squat on another's slot - the viewer needs the terms apart,
+    // because a max cannot be undone.
+    const stems = [
+      `${PROTOCOL}_Romeo_WeightVq`,
+      `${PROTOCOL}_Romeo_WeightKeepDark`,
+      `${PROTOCOL}_Romeo_PhaseTrustWeight`,
+      `${PROTOCOL}_CLEAR-SWI_relaxation_weight`,
+    ];
+    const res = classify(stems.map((x) => named(`${x}.nii`)));
+    const id = (x: string) => res.find((r) => r.stem === x)?.kind?.id ?? null;
+    const role = (x: string) =>
+      res.find((r) => r.stem === x)?.kind?.recomputeInput ?? null;
+    expect(id(stems[0])).toBe("weight_vq");
+    expect(id(stems[1])).toBe("weight_keepdark");
+    expect(id(stems[2])).toBe("phase_trust_weight");
+    expect(id(stems[3])).toBe("clearswi_relaxation_weight");
+    expect(role(stems[0])).toBe("weightVq");
+    expect(role(stems[1])).toBe("weightKeepDark");
+    expect(role(stems[2])).toBe("phaseTrustWeight");
+    expect(new Set(stems.map(id)).size).toBe(4);
   });
 
   it("survives the truncation that eats the production series' prefixes", () => {

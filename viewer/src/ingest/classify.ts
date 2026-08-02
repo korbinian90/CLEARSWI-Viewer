@@ -69,7 +69,9 @@ export interface OutputKind {
     | "estimatorMask"
     | "displayMask"
     | "relaxWeight"
-    | "phaseTrustWeight";
+    | "phaseTrustWeight"
+    | "weightVq"
+    | "weightKeepDark";
 }
 
 // Order matters: longer / more specific postfixes come before the prefixes
@@ -144,6 +146,36 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     recomputeInput: "relaxWeight",
   },
   {
+    // The phase-reliability term of the relaxation weight, on its own.
+    // `_Romeo_WeightVq` and `_Romeo_WeightKeepDark` share the `_Romeo_Weight`
+    // stem, so a description truncated to that prefix is genuinely ambiguous;
+    // `matchTruncatedKind` refuses an ambiguous tail rather than guessing, which
+    // is the behaviour wanted here (see the same reasoning in
+    // `scripts/collect_dicom.py`'s complete-match ranking).
+    id: "weight_vq",
+    label: "Relaxation term: phase reliability",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_romeo_weightvq", "_weight_vq"],
+    exact: ["weightvq", "weight_vq", "w_vq"],
+    requirement: "Needs the relaxation-term exports",
+    recomputeInput: "weightVq",
+  },
+  {
+    // The magnitude gate, on its own. High where the magnitude is LOW, i.e.
+    // where darkness is genuine dropout that must be preserved.
+    id: "weight_keepdark",
+    label: "Relaxation term: magnitude gate",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_romeo_weightkeepdark", "_weight_keepdark"],
+    exact: ["weightkeepdark", "weight_keepdark", "w_keepdark"],
+    requirement: "Needs the relaxation-term exports",
+    recomputeInput: "weightKeepDark",
+  },
+  {
     // ICE `PhaseTrustWeight`: the UNGATED soft-relaxation weight,
     // `max(w_vq, w_keepdark)`, before the clustering gate is applied. It depends
     // on neither the tanh scale nor the scaling strength, which is exactly why
@@ -155,7 +187,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     group: "CLEAR-SWI steps",
     role: "quantitative",
     defaultColormap: "viridis",
-    patterns: ["_phase_trust_weight", "_phasetrustweight"],
+    patterns: ["_romeo_phasetrustweight", "_phase_trust_weight", "_phasetrustweight"],
     exact: ["phase_trust_weight", "phasetrustweight", "w_pre"],
     requirement: "Needs an ICE export of PhaseTrustWeight",
     recomputeInput: "phaseTrustWeight",

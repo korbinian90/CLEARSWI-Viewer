@@ -70,6 +70,10 @@ interface InitMsg {
   /** ICE `PhaseTrustWeight`: the UNGATED relaxation weight. With it the viewer
    *  can offer "Strong" and re-gate "Balanced" at any strength. */
   phaseTrustWeightFile?: File;
+  /** The two terms of that weight, exported separately. "Extended" needs them
+   *  apart, because the `max` combining them is not invertible. */
+  weightVqFile?: File;
+  weightKeepDarkFile?: File;
   /** Scaling strength read out of band (Julia `settings_swi.txt`). */
   declaredStrength?: number | null;
   convention?: StrengthConvention;
@@ -144,7 +148,7 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
       // fallback phase (raw `_Aspire_P`) has an unrelated slope, and the check
       // against the intercept is what rejects it: `RescaleSlope * 2048 ==
       // -RescaleIntercept` only holds on the filtered-phase series.
-      const [vq, estMask, dispMask, relaxW, shippedMaskVol, wPre] =
+      const [vq, estMask, dispMask, relaxW, shippedMaskVol, wPre, wVq, wKeep] =
         await Promise.all([
           parseOptional(msg.voxelQualityFile),
           parseOptional(msg.estimatorMaskFile),
@@ -152,6 +156,8 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
           parseOptional(msg.relaxWeightFile),
           parseOptional(msg.shippedMaskFile),
           parseOptional(msg.phaseTrustWeightFile),
+          parseOptional(msg.weightVqFile),
+          parseOptional(msg.weightKeepDarkFile),
         ]);
       const nxyz = mag.nxyz;
       const fit = (v: NiftiVolume | null): Float32Array | undefined =>
@@ -166,6 +172,8 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         displayMask: fit(dispMask) ?? fit(estMask),
         relaxWeight: fit(relaxW),
         phaseTrustWeight: fit(wPre),
+        weightVq: fit(wVq),
+        weightKeepDark: fit(wKeep),
         shippedMask: fit(shippedMaskVol),
         // The clustering gate's kernel is specified in millimetres, so it needs
         // the grid as well as the voxels.

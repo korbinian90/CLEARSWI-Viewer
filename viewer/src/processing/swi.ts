@@ -70,19 +70,24 @@ export interface SwiParams {
  *   off      = 1   the stock tanh mask, w = 1 everywhere
  *   balanced = 2   ICE's default: relax only where the darkness is clustered
  *   strong   = 3   relax wherever the phase is untrustworthy, no clustering gate
+ *   extended = 4   as balanced, but the magnitude gate is stood down where the
+ *                  low-signal region is itself EXTENDED (see
+ *                  `releaseExtendedLowSignal`) - experimental, and it weakens
+ *                  the protection of focal low-signal findings by design
  *
- * "Strong" and a re-gated "Balanced" both need the UNGATED weight
- * (`phaseTrustWeight`). Without it only "off" and the exported weight are
- * available, and the exported weight is only valid at the strength it was
- * computed at - see `clusteringGate`.
+ * "Strong", "Extended" and a re-gated "Balanced" all need the UNGATED weight.
+ * Without it only "off" and the exported weight are available, and the exported
+ * weight is only valid at the strength it was computed at - see
+ * `clusteringGate`.
  */
-export type RelaxationMode = "off" | "balanced" | "strong";
+export type RelaxationMode = "off" | "balanced" | "strong" | "extended";
 
 /** The ICE relaxation-mode value for each mode, for display next to the control. */
 export const RELAXATION_WIP: Record<RelaxationMode, number> = {
   off: 1,
   balanced: 2,
   strong: 3,
+  extended: 4,
 };
 
 // ---- echo combination ------------------------------------------------------
@@ -929,6 +934,83 @@ export function clusteringGate(
   return sm;
 }
 
+/**
+ * The value `w_keepdark` takes once `norm_mag` has fallen to or below `mag_lo`,
+ * accounting for the uint12 export. `w_keepdark = 1 - ramp(norm_mag, 0.40, 0.65)`
+ * saturates at exactly 1 there, and the export quantises to 4095 levels, so
+ * "saturated" is "stored 4095", i.e. within half a step of 1.
+ */
+const KEEPDARK_SATURATED = 1 - 0.5 / 4095;
+
+/**
+ * Stand the magnitude gate down where the low-signal region is itself EXTENDED.
+ * ICE's Extended relaxation mode (4), an experimental option.
+ *
+ *   dens_lowmag = maskedSmooth(norm_mag < mag_lo, 3 mm)
+ *   w_keepdark <- w_keepdark * (1 - ramp(dens_lowmag, 0.10, 0.35))
+ *
+ * Why it is needed: the relaxation is `max(w_vq, w_keepdark)`, and on the dark
+ * border shell the two terms disagree - most of those voxels have
+ * `w_vq = 0` ("relax me, the phase here is unreliable") while many have
+ * `w_keepdark = 1` ("keep me dark, there is no signal"). `max` takes the second,
+ * and the clustering gate downstream can only move `w` toward 1, never away, so
+ * nothing rescues them. The magnitude gate structurally overrides the
+ * reliability term.
+ *
+ * That gate exists to protect FOCAL low-signal findings - a microbleed must not
+ * be brightened away. A border shell is not focal, so applying the same
+ * clustering logic to the gate itself keeps the protection where it was aimed
+ * and withdraws it where it was not.
+ *
+ * **This weakens microbleed protection, by design.** It is precisely the
+ * mechanism that protects focal low-signal findings being stood down, on a
+ * spatial-extent test that has not been validated against cases with real focal
+ * findings. It is an experiment, not an improvement.
+ *
+ * `norm_mag` is not exported, and does not need to be: `norm_mag <= mag_lo` is
+ * exactly `w_keepdark == 1`, so the indicator comes straight from the exported
+ * term and this stays voxelwise apart from the one 3 mm blur.
+ */
+export function releaseExtendedLowSignal(
+  weightKeepDark: Float32Array,
+  displayMask: Float32Array,
+  dims: [number, number, number],
+  pixdimMm: [number, number, number],
+): Float32Array {
+  const n = Math.min(weightKeepDark.length, displayMask.length);
+  let maskMax = 0;
+  for (let i = 0; i < n; i++) if (displayMask[i] > maskMax) maskMax = displayMask[i];
+  const thr = maskMax > 0 ? 0.5 * maskMax : 0.5;
+
+  const lowMag = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    lowMag[i] = weightKeepDark[i] >= KEEPDARK_SATURATED ? 1 : 0;
+  }
+  const dens = smoothInPlaneMasked(
+    lowMag,
+    displayMask,
+    thr,
+    dims,
+    SIGMA_DENS_MM,
+    pixdimMm,
+  );
+
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = Number.isFinite(weightKeepDark[i]) ? weightKeepDark[i] : 0;
+    out[i] = k * (1 - ramp01(dens[i], DENS_LO, DENS_HI));
+  }
+  return out;
+}
+
+/** Elementwise max, the way ICE combines the two relaxation terms. */
+function maxOf(a: Float32Array, b: Float32Array): Float32Array {
+  const n = Math.min(a.length, b.length);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = a[i] > b[i] ? a[i] : b[i];
+  return out;
+}
+
 /** Which side's strength convention a scaling number is quoted in. ICE's
  *  scaling strength divides 100; CLEARSWI.jl's `phase_scaling_strength` is that
  *  value over ten and divides 10. The two therefore give the same `m`. */
@@ -1049,11 +1131,20 @@ export interface ProductionVolumes {
    *  emitted it: already gated, and therefore only valid at the strength the run
    *  used. ICE only. */
   relaxWeight?: Float32Array;
-  /** The UNGATED weight `max(w_vq, w_keepdark)` (ICE `PhaseTrustWeight`). It
-   *  depends on neither the tanh scale nor the strength, so it stays valid
+  /** The UNGATED weight `max(w_vq, w_keepdark)` (ICE `_Romeo_PhaseTrustWeight`).
+   *  It depends on neither the tanh scale nor the strength, so it stays valid
    *  wherever the strength slider goes - which is what makes "Strong" exact at
-   *  any position and lets "Balanced" be re-gated. */
+   *  any position and lets "Balanced" be re-gated. Its `max` is not separable,
+   *  so the two terms below are exported alongside it rather than derived. */
   phaseTrustWeight?: Float32Array;
+  /** The phase-reliability term (ICE `_Romeo_WeightVq`),
+   *  `ramp(smooth(vq), 0.35, 0.65)`. Low where the phase is unreliable, i.e.
+   *  where the relaxation SHOULD act. */
+  weightVq?: Float32Array;
+  /** The magnitude gate (ICE `_Romeo_WeightKeepDark`),
+   *  `1 - ramp(norm_mag, 0.40, 0.65)`. High where the magnitude is low, i.e.
+   *  where darkness is genuine dropout and must be preserved. */
+  weightKeepDark?: Float32Array;
   /** Grid, needed because the clustering gate's kernel is specified in mm. */
   dims?: [number, number, number];
   pixdimMm?: [number, number, number];
@@ -1093,6 +1184,9 @@ export interface ProductionStatus {
   /** True when the ungated weight is available, i.e. "Strong" and a re-gated
    *  "Balanced" can be offered. */
   hasPhaseTrustWeight: boolean;
+  /** True when the two terms of that weight are available separately, which is
+   *  what "Extended" needs - the `max` that combines them is not invertible. */
+  hasWeightTerms: boolean;
   hasDisplayMask: boolean;
   /** The strength ICE recorded on the series (`ImageTypeText`, `STRENGTH_<n>`)
    *  or CLEAR-SWI.jl wrote to `settings_swi.txt`. Authoritative when present. */
@@ -1196,7 +1290,8 @@ export function resolveProduction(v: ProductionVolumes): ProductionStatus {
     strengthDeclared,
     strengthRecovered,
     hasRelaxWeight: !!v.relaxWeight,
-    hasPhaseTrustWeight: !!(v.phaseTrustWeight && v.displayMask && v.dims),
+    hasPhaseTrustWeight: !!(ungatedWeight(v) && v.displayMask && v.dims),
+    hasWeightTerms: !!(v.weightVq && v.weightKeepDark && v.displayMask && v.dims),
     hasDisplayMask: !!v.displayMask,
     relaxActive,
   };
@@ -1269,22 +1364,42 @@ export interface ProductionParams {
  *                ungated one is absent, which is only valid at the strength the
  *                run used.
  */
+export function ungatedWeight(v: ProductionVolumes): Float32Array | null {
+  if (v.phaseTrustWeight) return v.phaseTrustWeight;
+  // The two terms recombine into exactly what `_Romeo_PhaseTrustWeight` holds,
+  // so a folder carrying the split does not also need the combined series.
+  if (v.weightVq && v.weightKeepDark) return maxOf(v.weightVq, v.weightKeepDark);
+  return null;
+}
+
 export function relaxationWeightFor(
   v: ProductionVolumes,
   mode: RelaxationMode,
   phaseMask: Float32Array,
 ): Float32Array | null {
   if (mode === "off") return null;
-  const wPre = v.phaseTrustWeight;
-  if (mode === "strong") return wPre ?? null;
-  if (wPre && v.displayMask && v.dims) {
+  const dims = v.dims;
+  const mask = v.displayMask;
+  const pd = v.pixdimMm ?? [1, 1, 1];
+
+  if (mode === "extended") {
+    // Needs the terms separately: the `max` in the combined weight cannot be
+    // taken apart, which is the whole reason ICE exports them individually.
+    if (!v.weightVq || !v.weightKeepDark || !mask || !dims) return null;
+    const released = releaseExtendedLowSignal(v.weightKeepDark, mask, dims, pd);
     return clusteringGate(
-      wPre,
+      maxOf(v.weightVq, released),
       phaseMask,
-      v.displayMask,
-      v.dims,
-      v.pixdimMm ?? [1, 1, 1],
+      mask,
+      dims,
+      pd,
     );
+  }
+
+  const wPre = ungatedWeight(v);
+  if (mode === "strong") return wPre;
+  if (wPre && mask && dims) {
+    return clusteringGate(wPre, phaseMask, mask, dims, pd);
   }
   return v.relaxWeight ?? null;
 }
