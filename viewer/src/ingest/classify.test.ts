@@ -113,14 +113,18 @@ describe("matchKind", () => {
   });
 
   it("distinguishes the two relaxation terms by their full postfix", () => {
-    // They share the `_Romeo_Weight` stem, and their maximum is a third series.
+    // Named apart at the head on purpose - `_Romeo_KeepDarkWeight` rather than
+    // `..._WeightKeepDark` - so tail truncation cannot collapse it into
+    // `_Romeo_WeightVq`. Their maximum is a third series.
     expect(idOf("proto_Romeo_WeightVq")).toBe("weight_vq");
-    expect(idOf("proto_Romeo_WeightKeepDark")).toBe("weight_keepdark");
+    expect(idOf("proto_Romeo_KeepDarkWeight")).toBe("weight_keepdark");
     expect(idOf("proto_Romeo_PhaseTrustWeight")).toBe("phase_trust_weight");
-    // Truncated to the shared stem there is nothing to choose between them, and
-    // guessing would file a term as the wrong one; `matchKind` needs the whole
-    // postfix, so this simply does not match.
-    expect(idOf("proto_Romeo_Weight")).toBeNull();
+    // And this is what the rename bought: a tail truncated to `_Romeo_Weight`
+    // now strictly prefixes exactly ONE catalogue pattern, so it recovers
+    // WeightVq instead of being refused as ambiguous. Had the sibling been named
+    // `_Romeo_WeightKeepDark` the same tail would have prefixed both and the
+    // truncation would have been unresolvable.
+    expect(idOf("proto_Romeo_Weight")).toBe("weight_vq");
   });
 
   it("returns null for a name with no catalogue signal", () => {
@@ -327,13 +331,12 @@ describe("classify: ICE DICOM export", () => {
   });
 
   it("keeps the two relaxation terms and their maximum in separate slots", () => {
-    // `_Romeo_WeightVq` and `_Romeo_WeightKeepDark` share the `_Romeo_Weight`
-    // stem, and `_Romeo_PhaseTrustWeight` is their max. All three ship together
-    // and none may squat on another's slot - the viewer needs the terms apart,
-    // because a max cannot be undone.
+    // `_Romeo_PhaseTrustWeight` is the max of the other two. All three ship
+    // together and none may squat on another's slot - the viewer needs the terms
+    // apart, because a max cannot be undone.
     const stems = [
       `${PROTOCOL}_Romeo_WeightVq`,
-      `${PROTOCOL}_Romeo_WeightKeepDark`,
+      `${PROTOCOL}_Romeo_KeepDarkWeight`,
       `${PROTOCOL}_Romeo_PhaseTrustWeight`,
       `${PROTOCOL}_CLEAR-SWI_relaxation_weight`,
     ];

@@ -592,10 +592,27 @@ describe("relaxationWeightFor", () => {
     expect(relaxationWeightFor(base, "off", f)).toBeNull();
   });
 
-  it("strong is the ungated weight untouched", () => {
+  it("strong is the ungated weight with ICE's closing smooth, not the raw array", () => {
+    // ICE exports its weight after forcing the outside to 1, smoothing 1 mm and
+    // clamping - the same closing step whichever mode produced it. Returning the
+    // raw ungated array was measurably wrong against ICE's own Strong export.
     const wPre = new Float32Array(n).fill(0.3);
     const got = relaxationWeightFor({ ...base, phaseTrustWeight: wPre }, "strong", f);
-    expect(got).toBe(wPre);
+    expect(got).not.toBe(wPre);
+    // A constant weight over a full mask survives the smoothing unchanged.
+    for (let i = 0; i < n; i++) expect((got as Float32Array)[i]).toBeCloseTo(0.3, 5);
+  });
+
+  it("strong forces the neutral value outside the display mask", () => {
+    const nx = 8;
+    const half = new Float32Array(n);
+    for (let i = 0; i < n; i++) half[i] = i % nx < 4 ? 1 : 0;
+    const got = relaxationWeightFor(
+      { ...base, displayMask: half, phaseTrustWeight: new Float32Array(n).fill(0) },
+      "strong",
+      f,
+    ) as Float32Array;
+    for (let i = 0; i < n; i++) if (i % nx === nx - 1) expect(got[i]).toBeCloseTo(1, 5);
   });
 
   it("strong is unavailable without the ungated weight", () => {

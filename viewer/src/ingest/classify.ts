@@ -147,11 +147,12 @@ export const OUTPUT_CATALOG: OutputKind[] = [
   },
   {
     // The phase-reliability term of the relaxation weight, on its own.
-    // `_Romeo_WeightVq` and `_Romeo_WeightKeepDark` share the `_Romeo_Weight`
-    // stem, so a description truncated to that prefix is genuinely ambiguous;
-    // `matchTruncatedKind` refuses an ambiguous tail rather than guessing, which
-    // is the behaviour wanted here (see the same reasoning in
-    // `scripts/collect_dicom.py`'s complete-match ranking).
+    // Its sibling is `_Romeo_KeepDarkWeight`, deliberately NOT
+    // `_Romeo_WeightKeepDark`: under tail truncation the latter would collapse
+    // into `_Romeo_WeightVq`'s stem and the two terms would swap, which
+    // `collect_dicom.py` (and this classifier) would then have to guess between.
+    // Naming them apart at the head removes the ambiguity instead of arbitrating
+    // it. Both still resolve down to 8 surviving characters.
     id: "weight_vq",
     label: "Relaxation term: phase reliability",
     group: "CLEAR-SWI steps",
@@ -170,8 +171,8 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     group: "CLEAR-SWI steps",
     role: "quantitative",
     defaultColormap: "viridis",
-    patterns: ["_romeo_weightkeepdark", "_weight_keepdark"],
-    exact: ["weightkeepdark", "weight_keepdark", "w_keepdark"],
+    patterns: ["_romeo_keepdarkweight", "_keepdark_weight"],
+    exact: ["keepdarkweight", "keepdark_weight", "w_keepdark"],
     requirement: "Needs the relaxation-term exports",
     recomputeInput: "weightKeepDark",
   },

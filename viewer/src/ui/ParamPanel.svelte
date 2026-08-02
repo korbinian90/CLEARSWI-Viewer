@@ -265,7 +265,7 @@
         {:else if !extendedAvailable}
           <p class="subhint">
             Extended shell needs the two weight terms separately
-            (<code>_Romeo_WeightVq</code> and <code>_Romeo_WeightKeepDark</code>);
+            (<code>_Romeo_WeightVq</code> and <code>_Romeo_KeepDarkWeight</code>);
             their maximum cannot be taken apart.
           </p>
         {/if}

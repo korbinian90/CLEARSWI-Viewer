@@ -808,10 +808,13 @@ export function smoothInPlane(
   dims: [number, number, number],
   sigmaMm: number,
   pixdimMm: [number, number, number],
+  /** Box passes. ICE uses 3 for a plain smooth and 4 for a masked one
+   *  (plain vs masked smoothing). */
+  passes = 3,
 ): Float32Array {
   const [nx, ny, nz] = dims;
-  const boxesX = boxesForGauss(sigmaMm / (pixdimMm[0] || 1), 3);
-  const boxesY = boxesForGauss(sigmaMm / (pixdimMm[1] || 1), 3);
+  const boxesX = boxesForGauss(sigmaMm / (pixdimMm[0] || 1), passes);
+  const boxesY = boxesForGauss(sigmaMm / (pixdimMm[1] || 1), passes);
 
   const rowStarts = new Int32Array(nz * ny);
   for (let z = 0, k = 0; z < nz; z++) {
@@ -824,7 +827,7 @@ export function smoothInPlane(
 
   let a = new Float32Array(data);
   let b = new Float32Array(data.length);
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < passes; i++) {
     boxPass(a, b, boxesX[i], 1, nx, rowStarts);
     [a, b] = [b, a];
     boxPass(a, b, boxesY[i], nx, ny, colStarts);
@@ -860,8 +863,10 @@ function smoothInPlaneMasked(
     den[i] = inside;
     num[i] = inside && Number.isFinite(data[i]) ? data[i] : 0;
   }
-  const sn = smoothInPlane(num, dims, sigmaMm, pixdimMm);
-  const sd = smoothInPlane(den, dims, sigmaMm, pixdimMm);
+  // Four passes, matching ICE's masked smoother (its plain smoother uses
+  // three).
+  const sn = smoothInPlane(num, dims, sigmaMm, pixdimMm, 4);
+  const sd = smoothInPlane(den, dims, sigmaMm, pixdimMm, 4);
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) out[i] = sd[i] > 1e-6 ? sn[i] / sd[i] : 0;
   return out;
@@ -878,6 +883,40 @@ const DENS_HI = 0.35;
 const DARK_LEVEL = 0.5;
 const SIGMA_DENS_MM = 3;
 const SIGMA_W_MM = 1;
+
+/**
+ * ICE's closing move on the relaxation weight, applied identically whichever
+ * mode produced it: force the neutral value
+ * outside the processed mask, smooth 1 mm in-plane so the relaxation has no
+ * visible steps, and clamp.
+ *
+ * This is NOT optional for the ungated ("Strong") path. ICE exports its weight
+ * after this step, so skipping it is measurably wrong: the smoothed weight
+ * matches a Strong export closely, the raw ungated weight does not.
+ */
+function finishWeight(
+  w: Float32Array,
+  displayMask: Float32Array,
+  thr: number,
+  dims: [number, number, number],
+  pixdimMm: [number, number, number],
+): Float32Array {
+  const n = w.length;
+  const staged = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    staged[i] = displayMask[i] > thr && Number.isFinite(w[i]) ? w[i] : 1;
+  }
+  const sm = smoothInPlane(staged, dims, SIGMA_W_MM, pixdimMm);
+  for (let i = 0; i < n; i++) sm[i] = sm[i] < 0 ? 0 : sm[i] > 1 ? 1 : sm[i];
+  return sm;
+}
+
+/** The mask threshold that treats a 0/1 and a 0/4095 mask alike. */
+function maskThreshold(displayMask: Float32Array, n: number): number {
+  let mx = 0;
+  for (let i = 0; i < n; i++) if (displayMask[i] > mx) mx = displayMask[i];
+  return mx > 0 ? 0.5 * mx : 0.5;
+}
 
 /**
  * Re-run ICE's clustering gate against the phase mask at the CURRENT strength:
@@ -902,9 +941,7 @@ export function clusteringGate(
   pixdimMm: [number, number, number],
 ): Float32Array {
   const n = Math.min(wPre.length, phaseMask.length, displayMask.length);
-  let maskMax = 0;
-  for (let i = 0; i < n; i++) if (displayMask[i] > maskMax) maskMax = displayMask[i];
-  const thr = maskMax > 0 ? 0.5 * maskMax : 0.5;
+  const thr = maskThreshold(displayMask, n);
 
   const dark = new Float32Array(n);
   for (let i = 0; i < n; i++) {
@@ -921,17 +958,23 @@ export function clusteringGate(
 
   const w = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    if (!(displayMask[i] > thr)) {
-      w[i] = 1; // never touch anything outside the processed mask
-      continue;
-    }
     const p = Number.isFinite(wPre[i]) ? wPre[i] : 1;
     const v = 1 - (1 - p) * ramp01(dens[i], DENS_LO, DENS_HI);
     w[i] = Number.isFinite(v) ? v : 1;
   }
-  const sm = smoothInPlane(w, dims, SIGMA_W_MM, pixdimMm);
-  for (let i = 0; i < n; i++) sm[i] = sm[i] < 0 ? 0 : sm[i] > 1 ? 1 : sm[i];
-  return sm;
+  return finishWeight(w, displayMask, thr, dims, pixdimMm);
+}
+
+/** The ungated weight as ICE emits it for relaxation mode = 3: the same closing
+ *  step, without the gate. */
+export function strongWeight(
+  wPre: Float32Array,
+  displayMask: Float32Array,
+  dims: [number, number, number],
+  pixdimMm: [number, number, number],
+): Float32Array {
+  const n = Math.min(wPre.length, displayMask.length);
+  return finishWeight(wPre, displayMask, maskThreshold(displayMask, n), dims, pixdimMm);
 }
 
 /**
@@ -1141,7 +1184,7 @@ export interface ProductionVolumes {
    *  `ramp(smooth(vq), 0.35, 0.65)`. Low where the phase is unreliable, i.e.
    *  where the relaxation SHOULD act. */
   weightVq?: Float32Array;
-  /** The magnitude gate (ICE `_Romeo_WeightKeepDark`),
+  /** The magnitude gate (ICE `_Romeo_KeepDarkWeight`),
    *  `1 - ramp(norm_mag, 0.40, 0.65)`. High where the magnitude is low, i.e.
    *  where darkness is genuine dropout and must be preserved. */
   weightKeepDark?: Float32Array;
@@ -1397,7 +1440,11 @@ export function relaxationWeightFor(
   }
 
   const wPre = ungatedWeight(v);
-  if (mode === "strong") return wPre;
+  if (mode === "strong") {
+    // ICE smooths and mask-clips the weight before using it, whichever mode
+    // produced it - returning the raw ungated array here was measurably wrong.
+    return wPre && mask && dims ? strongWeight(wPre, mask, dims, pd) : null;
+  }
   if (wPre && mask && dims) {
     return clusteringGate(wPre, phaseMask, mask, dims, pd);
   }
