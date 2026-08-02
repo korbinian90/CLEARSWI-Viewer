@@ -838,8 +838,10 @@ describe("the viewer-only voxelquality shell method", () => {
   });
 
   it("leaves high-voxelquality voxels alone even inside the shell", () => {
-    // The premise being tested in the meeting: a coherent-phase finding (high
-    // vq) keeps its darkness even where the shell is solid.
+    // The formula's behaviour, not a claim about findings: where the
+    // reliability term is high the mask is untouched. Punctate findings inside
+    // the shell are generally NOT high-vq, so in practice this branch rarely
+    // protects them - see the note on `vqShellWeight`.
     const sh = borderShell(mask(), dims, pd, 6);
     const wVq = new Float32Array(n).fill(1);
     const w = vqShellWeight(wVq, sh, 1);

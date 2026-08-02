@@ -1180,6 +1180,9 @@ const SHELL_DEPTH = 0.9772;
  * own reliability term: taken from `_Romeo_WeightVq` when the run exported it,
  * otherwise rebuilt from the raw voxelquality as `ramp(smooth(vq, 1.5mm), 0.35,
  * 0.65)`.
+ *
+ * NB `w_vq` does NOT protect punctate findings inside the shell - see the note
+ * above. It is the term this method has, not the term it would want.
  */
 export function vqShellWeight(
   wVq: Float32Array,

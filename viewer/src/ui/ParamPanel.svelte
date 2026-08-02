@@ -284,7 +284,7 @@
               class:on={usingShell}
               disabled={!vqShellAvailable}
               onclick={() => (params.relaxMethod = "vqShell")}
-              title="Viewer-only experiment: bounded to a border shell, driven by voxel quality alone. There is no wipParam for this - it does NOT transfer to the scanner."
+              title="Viewer-only: bounded to a border shell, driven by voxel quality alone. Clears the border better than any ICE mode; costs punctate-finding contrast. No wipParam - does NOT transfer to the scanner."
             >VQ shell</button>
           </div>
 
@@ -332,12 +332,20 @@
               <span class="value">{params.shellSizeMm} mm</span>
             </label>
             <p class="subhint warnline">
-              Viewer-only experiment - <b>no <code>wipParam</code>, does not
-              transfer to the scanner</b>. Bounded to the shell by construction,
-              but it drops the magnitude gate, which is the explicit protection
-              for punctate low-signal findings, and those sit inside this shell.
-              Whether voxel quality alone tells a microbleed from interface
-              artefact is the open question, not a settled result.
+              Viewer-only - <b>no <code>wipParam</code>, does not transfer to the
+              scanner</b>.
+            </p>
+            <p class="subhint">
+              <b>The trade.</b> This clears the border better than any ICE mode
+              and provably cannot touch anything deeper than the shell, but it
+              costs contrast on punctate findings: voxel quality does <b>not</b>
+              tell such findings from the band inside the shell, so many of
+              their voxels here are fully relaxed. ICE Balanced protects them
+              better, via its clustering gate, but clears less of the border.
+            </p>
+            <p class="subhint">
+              No option can create a bright artefact: every one of them, this
+              included, moves the mask only toward the neutral tissue level.
             </p>
           {/if}
         {/if}
