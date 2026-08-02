@@ -88,6 +88,55 @@
    *  viewer-only shell method. */
   const transfersToIce = $derived(!usingShell && params.magnitudeGate);
 
+  /** The three configurations worth comparing side by side. Balanced without the
+   *  magnitude gate is a combination of two controls, but it is worth comparing
+   *  directly, so it gets its own button rather than being
+   *  something a reader has to remember to assemble. */
+  type Preset = { id: string; label: string; title: string; apply: () => void };
+  const PRESETS: Preset[] = [
+    {
+      id: "balanced",
+      label: "Balanced",
+      title: "ICE's default. relaxation mode = 2, transfers to the scanner.",
+      apply: () => {
+        params.relaxMethod = "ice";
+        params.relaxation = "balanced";
+        params.magnitudeGate = true;
+      },
+    },
+    {
+      id: "nogate",
+      label: "No mag gate",
+      title:
+        "ICE Balanced with the magnitude gate dropped. No ICE setting reproduces it.",
+      apply: () => {
+        params.relaxMethod = "ice";
+        params.relaxation = "balanced";
+        params.magnitudeGate = false;
+      },
+    },
+    {
+      id: "shell",
+      label: "VQ shell",
+      title: "The viewer-only shell method. No wipParam.",
+      apply: () => {
+        params.relaxMethod = "vqShell";
+      },
+    },
+  ];
+  /** Which preset the current controls correspond to, if any. */
+  const activePreset = $derived(
+    usingShell
+      ? "shell"
+      : params.relaxation === "balanced"
+        ? params.magnitudeGate
+          ? "balanced"
+          : "nogate"
+        : "",
+  );
+  const presetAvailable = (id: string) =>
+    id === "shell" ? vqShellAvailable : id === "nogate" ? gateSwitchable : iceAvailable;
+
   /** "Strong" is the ungated weight, so it needs the ungated weight. ICE does not
    *  export it yet; without it the option stays visible but disabled, because
    *  silently substituting the gated weight would be a different image wearing
@@ -281,22 +330,20 @@
         </label>
 
         {#if relaxOn}
-          <!-- One click per option, so a reader can flip between them on the
-               same image without hunting through a dropdown. -->
-          <div class="seg" role="group" aria-label="border correction method">
-            <button
-              class:on={!usingShell}
-              disabled={!iceAvailable}
-              onclick={() => (params.relaxMethod = "ice")}
-              title="Reproduce an ICE relaxation mode mode. These settings transfer to the scanner."
-            >ICE</button>
-            <button
-              class:on={usingShell}
-              disabled={!vqShellAvailable}
-              onclick={() => (params.relaxMethod = "vqShell")}
-              title="Viewer-only: bounded to a border shell, driven by voxel quality alone. Clears the border better than any ICE mode; costs punctate-finding contrast. No wipParam - does NOT transfer to the scanner."
-            >VQ shell</button>
+          <!-- One click per configuration, so a reader can flip between the
+               three on the same image without assembling them from two
+               controls and remembering which was which. -->
+          <div class="seg" role="group" aria-label="border correction preset">
+            {#each PRESETS as p}
+              <button
+                class:on={activePreset === p.id}
+                disabled={!presetAvailable(p.id)}
+                onclick={p.apply}
+                title={p.title}
+              >{p.label}</button>
+            {/each}
           </div>
+
 
           {#if !usingShell}
             <label class="ctl">
