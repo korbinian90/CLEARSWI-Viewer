@@ -76,6 +76,8 @@ interface InitMsg {
   weightKeepDarkFile?: File;
   /** Scaling strength read out of band (Julia `settings_swi.txt`). */
   declaredStrength?: number | null;
+  /** The relaxation mode of the source run (the `RELAX_<n>` tag). */
+  sourceRelaxation?: number | null;
   convention?: StrengthConvention;
 }
 interface ComputeMsg {
@@ -181,6 +183,7 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         pixdimMm: phase.pixdimMm,
         headerScale: scaleFromRescale(phase.sclSlope, phase.sclInter),
         declaredStrength: msg.declaredStrength ?? null,
+        sourceRelaxation: msg.sourceRelaxation ?? null,
         convention: msg.convention ?? "ice",
       };
 

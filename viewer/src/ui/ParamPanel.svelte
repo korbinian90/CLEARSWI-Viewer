@@ -71,19 +71,31 @@
    *  the wrong label. */
   const strongAvailable = $derived(!!production?.hasPhaseTrustWeight);
 
-  /** "Extended" needs the two terms of the weight separately - the max that
-   *  combines them cannot be undone. */
-  const extendedAvailable = $derived(!!production?.hasWeightTerms);
+  /** "Extended" needs the two terms of the weight separately (the max that
+   *  combines them cannot be undone) AND a source run that did not already
+   *  extent-gate them. */
+  const extendedAvailable = $derived(!!production?.canExtend);
 
   const modeAvailable = (m: RelaxationMode) =>
     m === "strong" ? strongAvailable : m === "extended" ? extendedAvailable : true;
 
+  /** The checkbox is the primary control; the mode selector only appears once it
+   *  is on. This remembers which mode to restore, so ticking the box back on
+   *  does not silently drop the user's choice. */
+  let lastMode = $state<Exclude<RelaxationMode, "off">>("balanced");
+  const relaxOn = $derived(params.relaxation !== "off");
+  function toggleRelax(on: boolean) {
+    if (on) {
+      params.relaxation = modeAvailable(lastMode) ? lastMode : "balanced";
+    } else {
+      if (params.relaxation !== "off") {
+        lastMode = params.relaxation as Exclude<RelaxationMode, "off">;
+      }
+      params.relaxation = "off";
+    }
+  }
+
   const RELAXATIONS: { value: RelaxationMode; label: string; hint: string }[] = [
-    {
-      value: "off",
-      label: "Off",
-      hint: "The stock tanh mask, w = 1 everywhere.",
-    },
     {
       value: "balanced",
       label: "Balanced (default)",
@@ -233,43 +245,40 @@
       {/if}
 
       {#if relaxAvailable}
-        <label class="ctl">
-          Relaxation
-          <select bind:value={params.relaxation}>
-            {#each RELAXATIONS as o}
-              <option
-                value={o.value}
-                disabled={!modeAvailable(o.value)}
-                title={o.hint}
-              >
-                {o.label}{modeAvailable(o.value) ? "" : " (needs export)"}
-              </option>
-            {/each}
-          </select>
+        <label
+          class="ctl checkbox"
+          title="Blend the phase mask back toward the neutral tissue level where the phase cannot be trusted, which is mostly the brain border. Off by default: the dark band is scan-dependent, and the correction costs contrast on punctate findings, so turn it on when the band is actually there."
+        >
+          <input
+            type="checkbox"
+            checked={relaxOn}
+            onchange={(e) => toggleRelax(e.currentTarget.checked)}
+          />
+          reduce phase weighting at brain border
         </label>
+
+        {#if relaxOn}
+          <label class="ctl">
+            Mode
+            <select bind:value={params.relaxation}>
+              {#each RELAXATIONS as o}
+                <option
+                  value={o.value}
+                  disabled={!modeAvailable(o.value)}
+                  title={o.hint}
+                >
+                  {o.label}{modeAvailable(o.value) ? "" : " (needs export)"}
+                </option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+
         <p class="subhint">
           ICE <code>relaxation mode = {RELAXATION_WIP[params.relaxation]}</code>
-          {#if !production?.relaxActive}
-            <span
-              class="subtle"
-              title="The exported weight is 1 everywhere, so the relaxation changes nothing on this dataset - it is either off in the recon or nothing here triggers it."
-            >- no effect on this dataset</span>
-          {/if}
         </p>
-        {#if !strongAvailable}
-          <p class="subhint">
-            Strong needs ICE's ungated <code>_Romeo_PhaseTrustWeight</code> (or the
-            two terms it is built from). It cannot be derived from the Balanced
-            weight: the clustering gate is not invertible.
-          </p>
-        {:else if !extendedAvailable}
-          <p class="subhint">
-            Extended shell needs the two weight terms separately
-            (<code>_Romeo_WeightVq</code> and <code>_Romeo_KeepDarkWeight</code>);
-            their maximum cannot be taken apart.
-          </p>
-        {/if}
-        {#if params.relaxation === "extended"}
+
+        {#if relaxOn && params.relaxation === "extended"}
           <p class="subhint warnline">
             Experimental. This stands down the magnitude gate over extended
             low-signal regions - the same mechanism that protects focal low-signal
@@ -277,7 +286,14 @@
             is a trade, not an improvement.
           </p>
         {/if}
-        {#if balancedIsStale}
+        {#if relaxOn && !extendedAvailable && production?.sourceRelaxation === 4}
+          <p class="subhint">
+            This run already used <code>relaxation mode = 4</code>, so its exported
+            magnitude term is already extent-gated and Extended cannot be layered
+            on top of it. Preview it from a run that did not.
+          </p>
+        {/if}
+        {#if relaxOn && balancedIsStale}
           <p class="subhint warnline">
             The exported weight was computed at <code>scaling strength = {production?.strength?.toFixed(0)}</code>,
             so away from that strength Balanced is approximate - the gate reads the
@@ -378,10 +394,6 @@
     margin: -0.1rem 0 0.4rem;
     color: #8a8a8a;
     font-size: 0.72rem;
-  }
-  .subtle {
-    color: #777;
-    font-size: 0.9em;
   }
   .warnline {
     color: #c9a247;

@@ -724,6 +724,25 @@ describe("ungatedWeight and the extended mode", () => {
     expect(relaxationWeightFor(v, "strong", f)).not.toBeNull();
   });
 
+  it("refuses extended when the source run already extent-gated the term", () => {
+    // A relaxation mode = 4 run exports the ALREADY-gated magnitude term, so
+    // layering the extent gate on top of it would gate it twice. The terms are
+    // all present; it is the provenance that makes it unusable.
+    const v = {
+      ...base,
+      weightVq: new Float32Array(n).fill(0.2),
+      weightKeepDark: new Float32Array(n).fill(0.3),
+      headerScale: 1,
+    };
+    expect(resolveProduction({ ...v, sourceRelaxation: 2 }).canExtend).toBe(true);
+    expect(resolveProduction({ ...v, sourceRelaxation: 4 }).canExtend).toBe(false);
+    // Unknown provenance is treated as usable - the tag is new and most folders
+    // will not carry it; mode 4 is opt-in and rare.
+    expect(resolveProduction(v).canExtend).toBe(true);
+    // Strong is unaffected: the max is the same either way.
+    expect(resolveProduction({ ...v, sourceRelaxation: 4 }).hasPhaseTrustWeight).toBe(true);
+  });
+
   it("refuses extended without the terms split apart", () => {
     const v = { ...base, phaseTrustWeight: new Float32Array(n).fill(0.3) };
     expect(resolveProduction({ ...v, headerScale: 1 }).hasWeightTerms).toBe(false);

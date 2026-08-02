@@ -4,6 +4,8 @@ import {
   classifyWithMeta,
   detectJuliaWritesteps,
   matchKind,
+  relaxationFromImageType,
+  strengthFromImageType,
   OUTPUT_CATALOG,
   OUTPUT_GROUPS,
   type DicomMeta,
@@ -509,6 +511,28 @@ describe("classify: CLEAR-SWI.jl writesteps folder", () => {
     const combinedMag = OUTPUT_CATALOG.find((k) => k.id === "combined_mag");
     expect(combinedPhase?.recomputeInput).toBe("phase");
     expect(combinedMag?.recomputeInput).toBe("magnitude");
+  });
+});
+
+describe("relaxationFromImageType", () => {
+  it("reads the mode ICE tags on the series", () => {
+    // dcm2niix splits ImageTypeText on underscores, so both forms occur.
+    expect(relaxationFromImageType(["ORIGINAL", "P", "RELAX_2"])).toBe(2);
+    expect(relaxationFromImageType(["ORIGINAL", "P", "RELAX", "4"])).toBe(4);
+    expect(relaxationFromImageType(["relax_1"])).toBe(1);
+  });
+
+  it("refuses anything outside relaxation mode's range", () => {
+    expect(relaxationFromImageType(["RELAX_0"])).toBeNull();
+    expect(relaxationFromImageType(["RELAX_9"])).toBeNull();
+    expect(relaxationFromImageType(["RELAXATION"])).toBeNull();
+    expect(relaxationFromImageType(undefined)).toBeNull();
+  });
+
+  it("is not confused by the strength token beside it", () => {
+    const t = ["ND", "DIS3D", "CLEAR-SWI filter", "STRENGTH", "15", "RELAX", "3"];
+    expect(relaxationFromImageType(t)).toBe(3);
+    expect(strengthFromImageType(t)).toBe(15);
   });
 });
 

@@ -1202,6 +1202,11 @@ export interface ProductionVolumes {
   headerScale?: number | null;
   /** Scaling strength read out of band (Julia `settings_swi.txt`). */
   declaredStrength?: number | null;
+  /** The relaxation mode the SOURCE run used, from the `RELAX_<n>` tag. Not what
+   *  the viewer is previewing - what is already baked into the export. Mode 4
+   *  matters: it exports an already extent-gated magnitude term, so "Extended"
+   *  must not be offered on top of it. */
+  sourceRelaxation?: number | null;
   convention?: StrengthConvention;
 }
 
@@ -1230,6 +1235,11 @@ export interface ProductionStatus {
   /** True when the two terms of that weight are available separately, which is
    *  what "Extended" needs - the `max` that combines them is not invertible. */
   hasWeightTerms: boolean;
+  /** True when "Extended" can honestly be offered: the terms are there AND the
+   *  source run did not already extent-gate them. */
+  canExtend: boolean;
+  /** The relaxation mode of the source run, when it said. */
+  sourceRelaxation: number | null;
   hasDisplayMask: boolean;
   /** The strength ICE recorded on the series (`ImageTypeText`, `STRENGTH_<n>`)
    *  or CLEAR-SWI.jl wrote to `settings_swi.txt`. Authoritative when present. */
@@ -1335,6 +1345,10 @@ export function resolveProduction(v: ProductionVolumes): ProductionStatus {
     hasRelaxWeight: !!v.relaxWeight,
     hasPhaseTrustWeight: !!(ungatedWeight(v) && v.displayMask && v.dims),
     hasWeightTerms: !!(v.weightVq && v.weightKeepDark && v.displayMask && v.dims),
+    canExtend:
+      !!(v.weightVq && v.weightKeepDark && v.displayMask && v.dims) &&
+      v.sourceRelaxation !== 4,
+    sourceRelaxation: v.sourceRelaxation ?? null,
     hasDisplayMask: !!v.displayMask,
     relaxActive,
   };

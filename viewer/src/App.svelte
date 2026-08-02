@@ -6,6 +6,7 @@
     classify,
     detectJuliaWritesteps,
     readJuliaStrength,
+    relaxationFromImageType,
     strengthFromImageType,
     OUTPUT_CATALOG,
     OUTPUT_GROUPS,
@@ -88,9 +89,11 @@
     // not export the weight.
     relaxation: "balanced",
   });
-  /** Provenance of the folder, and the strength it declares (Julia only). */
+  /** Provenance of the folder, and the settings it declares. */
   let juliaFolder = $state(false);
   let declaredStrength = $state<number | null>(null);
+  /** The relaxation mode of the loaded run, from its `RELAX_<n>` tag. */
+  let sourceRelaxation = $state<number | null>(null);
   // View the recomputed result whenever the "Recompute SWI" sidebar panel is the
   // open one; "Load image" open means view the selected loaded output. (Replaces
   // the old explicit "View recomputed result" checkbox.)
@@ -135,6 +138,20 @@
       if (o.kind?.recomputeInput !== "filteredPhase") continue;
       const s = strengthFromImageType(meta?.get(o.file.name)?.imageTypeText);
       if (s != null) return s;
+    }
+    return null;
+  }
+
+  /** The relaxation mode the loaded run used. Unlike the strength, the tag is
+   *  not tied to one series, so every sidecar is checked and the first answer
+   *  taken - they all describe the same reconstruction. */
+  function iceSourceRelaxation(
+    classified: ClassifiedOutput[],
+    meta: Map<string, DicomMeta> | undefined,
+  ): number | null {
+    for (const o of classified) {
+      const m = relaxationFromImageType(meta?.get(o.file.name)?.imageTypeText);
+      if (m != null) return m;
     }
     return null;
   }
@@ -406,6 +423,7 @@
       declaredStrength = juliaFolder
         ? await readJuliaStrength(files)
         : iceDeclaredStrength(classified, dicomMeta);
+      sourceRelaxation = iceSourceRelaxation(classified, dicomMeta);
       selectedKey = defaultSelection();
       // Pre-decompress the smaller outputs in the background for fast switching.
       void preloadDecompressed(classified, token);
@@ -455,6 +473,7 @@
       weightKeepDarkFile: weightKeepDarkItem?.file,
       shippedMaskFile: shippedMaskItem?.file,
       declaredStrength,
+      sourceRelaxation,
       convention: juliaFolder ? "julia" : "ice",
     });
   });

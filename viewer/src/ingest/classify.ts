@@ -836,6 +836,36 @@ export function strengthFromImageType(tokens?: string[]): number | null {
 }
 
 /**
+ * The relaxation mode the run used, from the same
+ * `ImageTypeText` the strength travels in - ICE tags the series `RELAX_<n>`.
+ *
+ * It matters because the weight exports are not mode-neutral: a
+ * relaxation mode = 4 run exports the ALREADY extent-gated magnitude term as
+ * `_Romeo_KeepDarkWeight`, so previewing "Extended" from such a folder would gate
+ * an already-gated term. A relaxation-off run is the cleanest source of all - the
+ * exported phase mask is pure tanh with nothing baked in.
+ *
+ * Returned as the raw relaxation mode value (1 = off, 2 = balanced, 3 = strong,
+ * 4 = extent-gated). Null when no series carries the token.
+ */
+export function relaxationFromImageType(tokens?: string[]): number | null {
+  if (!tokens) return null;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = String(tokens[i]).trim();
+    const joined = /^relax[_-]?(\d+)$/i.exec(t);
+    if (joined) {
+      const v = Number(joined[1]);
+      if (Number.isFinite(v) && v >= 1 && v <= 4) return v;
+    }
+    if (/^relax$/i.test(t) && i + 1 < tokens.length) {
+      const v = Number(String(tokens[i + 1]).trim());
+      if (Number.isFinite(v) && v >= 1 && v <= 4) return v;
+    }
+  }
+  return null;
+}
+
+/**
  * Read the phase scaling strength out of a CLEAR-SWI.jl `settings_swi.txt`.
  *
  * The strength is the one input to the phase mask that is not carried by the
