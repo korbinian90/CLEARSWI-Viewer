@@ -57,17 +57,33 @@ export interface SwiParams {
    *  combining. Only takes effect when a sensitivity field was supplied to the
    *  pipeline (see `sensitivityFactor`); a no-op otherwise. */
   correctSensitivity: boolean;
-  /**
-   * Soft phase-mask relaxation - ICE relaxation mode, as a two-state choice:
-   * off (relaxation mode = 1, the stock tanh mask) or on (`= 2`, "Balanced",
-   * which is ICE's default). Both states are exact from a single export: off is
-   * `w = 1` and on is the relaxation-weight export weight verbatim.
-   *
-   * Only takes effect on the production path (a resolvable tanh scale plus an
-   * exported weight); a no-op otherwise.
-   */
-  relax: boolean;
+  /** Soft phase-mask relaxation, in ICE's own vocabulary. Only takes effect on
+   *  the production path (a resolvable tanh scale plus an exported weight); a
+   *  no-op otherwise. */
+  relaxation: RelaxationMode;
 }
+
+/**
+ * ICE's relaxation mode, using the words the recon logs
+ * and the values a user takes to the scanner:
+ *
+ *   off      = 1   the stock tanh mask, w = 1 everywhere
+ *   balanced = 2   ICE's default: relax only where the darkness is clustered
+ *   strong   = 3   relax wherever the phase is untrustworthy, no clustering gate
+ *
+ * "Strong" and a re-gated "Balanced" both need the UNGATED weight
+ * (`phaseTrustWeight`). Without it only "off" and the exported weight are
+ * available, and the exported weight is only valid at the strength it was
+ * computed at - see `clusteringGate`.
+ */
+export type RelaxationMode = "off" | "balanced" | "strong";
+
+/** The ICE relaxation-mode value for each mode, for display next to the control. */
+export const RELAXATION_WIP: Record<RelaxationMode, number> = {
+  off: 1,
+  balanced: 2,
+  strong: 3,
+};
 
 // ---- echo combination ------------------------------------------------------
 
@@ -694,6 +710,225 @@ export function scaleFromShippedMask(
   return m > 0 ? m : null;
 }
 
+// ---- the clustering gate (the one spatial operation) -----------------------
+//
+// The viewer's rule is voxelwise arithmetic and whole-volume reductions only.
+// This is the single, deliberate exception, and it is worth stating why.
+//
+// ICE's soft relaxation is `w = max(w_vq, w_keepdark)` gated by
+// `w <- 1 - (1 - w) * ramp(dens, 0.10, 0.35)`, where `dens` is the local density
+// of DARK phase-mask voxels. The gate exists so only spatially extended darkness
+// is relaxed - a vein or a microbleed is isolated and must stay dark. But "dark"
+// means `phasemask < 0.5`, and the phase mask depends on the tanh scale, which
+// depends on the scaling strength. So the exported weight is only valid at the
+// strength the recon ran at: raising the strength makes many in-mask voxels
+// newly dark, and ICE's exported weight on exactly those barely relaxes,
+// because it was recorded when they were not dark.
+//
+// Recomputing the gate is therefore the difference between a slider that
+// previews the relaxation and one that silently stops working as soon as it
+// moves. It needs a 3 mm in-plane blur of a binary map - the cheapest spatial
+// operation in the pipeline, and nothing like the 7.5 mm masked bias field or
+// the unwrapping, which stay firmly out of scope.
+//
+// The ungated weight `max(w_vq, w_keepdark)` touches neither the scale nor the
+// strength, so it is valid at every slider position. That is `phaseTrustWeight`.
+
+/**
+ * Box widths whose repeated application approximates a Gaussian, matching
+ * the recon's box sizes (the standard Kovesi construction, which is
+ * also what MriResearchTools' `getboxsizes` uses). Reproducing ICE's box cascade
+ * rather than convolving a true Gaussian is deliberate: they differ by a few
+ * percent at these widths, and the ramp this feeds has sharp thresholds.
+ */
+function boxesForGauss(sigma: number, n: number): number[] {
+  if (!(sigma > 0)) return new Array(n).fill(1);
+  const wIdeal = Math.sqrt((12 * sigma * sigma) / n + 1);
+  let wl = Math.floor(wIdeal);
+  if (wl % 2 === 0) wl--;
+  const wu = wl + 2;
+  const mIdeal =
+    (12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4);
+  // Round half to even, as ICE and Julia both do.
+  let m = Math.round(mIdeal);
+  if (Math.abs(mIdeal - Math.floor(mIdeal) - 0.5) < 1e-9 && m % 2 !== 0) m -= 1;
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) out.push(i < m ? wl : wu);
+  return out;
+}
+
+/** One box pass along a strided line, with ICE's shrinking-window edges (a
+ *  partial window is divided by its own count, not zero-padded). */
+function boxPass(
+  src: Float32Array,
+  dst: Float32Array,
+  width: number,
+  stride: number,
+  lineLength: number,
+  lineStarts: Int32Array,
+): void {
+  if (width < 3 || lineLength < width) {
+    dst.set(src);
+    return;
+  }
+  const radius = width >> 1;
+  const rp1 = radius + 1;
+  for (let k = 0; k < lineStarts.length; k++) {
+    const base = lineStarts[k];
+    let win = 0;
+    for (let i = 0; i < radius; i++) win += src[base + i * stride];
+    for (let i = 0; i < rp1; i++) {
+      win += src[base + (radius + i) * stride];
+      dst[base + i * stride] = win / (rp1 + i);
+    }
+    for (let i = rp1; i < lineLength - radius; i++) {
+      win += src[base + (radius + i) * stride];
+      win -= src[base + (i - rp1) * stride];
+      dst[base + i * stride] = win / width;
+    }
+    for (let i = lineLength - radius; i < lineLength; i++) {
+      win -= src[base + (i - rp1) * stride];
+      dst[base + i * stride] = win / (radius + lineLength - i);
+    }
+  }
+}
+
+/**
+ * In-plane Gaussian smoothing by ICE's three-box cascade. IN-PLANE ONLY: the
+ * recon's mask stage is handed one slice per call, so every kernel it applies
+ * is 2-D. Smoothing in 3D here would be a different filter, not a refinement.
+ */
+export function smoothInPlane(
+  data: Float32Array,
+  dims: [number, number, number],
+  sigmaMm: number,
+  pixdimMm: [number, number, number],
+): Float32Array {
+  const [nx, ny, nz] = dims;
+  const boxesX = boxesForGauss(sigmaMm / (pixdimMm[0] || 1), 3);
+  const boxesY = boxesForGauss(sigmaMm / (pixdimMm[1] || 1), 3);
+
+  const rowStarts = new Int32Array(nz * ny);
+  for (let z = 0, k = 0; z < nz; z++) {
+    for (let y = 0; y < ny; y++) rowStarts[k++] = z * nx * ny + y * nx;
+  }
+  const colStarts = new Int32Array(nz * nx);
+  for (let z = 0, k = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) colStarts[k++] = z * nx * ny + x;
+  }
+
+  let a = new Float32Array(data);
+  let b = new Float32Array(data.length);
+  for (let i = 0; i < 3; i++) {
+    boxPass(a, b, boxesX[i], 1, nx, rowStarts);
+    [a, b] = [b, a];
+    boxPass(a, b, boxesY[i], nx, ny, colStarts);
+    [a, b] = [b, a];
+  }
+  return a;
+}
+
+/**
+ * Mask-normalised in-plane smoothing: `smooth(a*mask) / smooth(mask)`, zero
+ * where no in-mask voxel is in reach.
+ *
+ * ICE instead fills outside the mask with NaN and runs a four-pass extrapolating
+ * smoother that continues the local gradient. Normalised convolution
+ * is a different, more conservative estimator; the two agree in the interior and
+ * differ within about a kernel width of the mask edge. That is an approximation,
+ * and it is why the recomputed gate is checked against ICE's own exported weight
+ * rather than assumed correct.
+ */
+function smoothInPlaneMasked(
+  data: Float32Array,
+  mask: Float32Array,
+  maskThr: number,
+  dims: [number, number, number],
+  sigmaMm: number,
+  pixdimMm: [number, number, number],
+): Float32Array {
+  const n = data.length;
+  const num = new Float32Array(n);
+  const den = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const inside = mask[i] > maskThr ? 1 : 0;
+    den[i] = inside;
+    num[i] = inside && Number.isFinite(data[i]) ? data[i] : 0;
+  }
+  const sn = smoothInPlane(num, dims, sigmaMm, pixdimMm);
+  const sd = smoothInPlane(den, dims, sigmaMm, pixdimMm);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = sd[i] > 1e-6 ? sn[i] / sd[i] : 0;
+  return out;
+}
+
+function ramp01(x: number, lo: number, hi: number): number {
+  const t = (x - lo) / (hi - lo);
+  return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+/** ICE's soft-weighting constants. */
+const DENS_LO = 0.1;
+const DENS_HI = 0.35;
+const DARK_LEVEL = 0.5;
+const SIGMA_DENS_MM = 3;
+const SIGMA_W_MM = 1;
+
+/**
+ * Re-run ICE's clustering gate against the phase mask at the CURRENT strength:
+ *
+ *   dens = maskedSmooth(phaseMask < 0.5, 3 mm)
+ *   w    = 1 - (1 - wPre) * ramp(dens, 0.10, 0.35)
+ *   w    = 1 outside the display mask, then smoothed 1 mm and clamped
+ *
+ * `wPre` is the ungated `max(w_vq, w_keepdark)`. Gated, this is ICE's "Balanced"
+ * (relaxation mode = 2); `wPre` used directly is "Strong" (`= 3`).
+ *
+ * NB ICE exports its weight AFTER the final 1 mm smoothing, so a `wPre` taken
+ * from a relaxation mode = 3 run has already been smoothed once and this smooths
+ * it again. That is a real difference from a natively-exported ungated weight,
+ * and it is why the parity check on this function matters.
+ */
+export function clusteringGate(
+  wPre: Float32Array,
+  phaseMask: Float32Array,
+  displayMask: Float32Array,
+  dims: [number, number, number],
+  pixdimMm: [number, number, number],
+): Float32Array {
+  const n = Math.min(wPre.length, phaseMask.length, displayMask.length);
+  let maskMax = 0;
+  for (let i = 0; i < n; i++) if (displayMask[i] > maskMax) maskMax = displayMask[i];
+  const thr = maskMax > 0 ? 0.5 * maskMax : 0.5;
+
+  const dark = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    dark[i] = Number.isFinite(phaseMask[i]) && phaseMask[i] < DARK_LEVEL ? 1 : 0;
+  }
+  const dens = smoothInPlaneMasked(
+    dark,
+    displayMask,
+    thr,
+    dims,
+    SIGMA_DENS_MM,
+    pixdimMm,
+  );
+
+  const w = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!(displayMask[i] > thr)) {
+      w[i] = 1; // never touch anything outside the processed mask
+      continue;
+    }
+    const p = Number.isFinite(wPre[i]) ? wPre[i] : 1;
+    const v = 1 - (1 - p) * ramp01(dens[i], DENS_LO, DENS_HI);
+    w[i] = Number.isFinite(v) ? v : 1;
+  }
+  const sm = smoothInPlane(w, dims, SIGMA_W_MM, pixdimMm);
+  for (let i = 0; i < n; i++) sm[i] = sm[i] < 0 ? 0 : sm[i] > 1 ? 1 : sm[i];
+  return sm;
+}
+
 /** Which side's strength convention a scaling number is quoted in. ICE's
  *  scaling strength divides 100; CLEARSWI.jl's `phase_scaling_strength` is that
  *  value over ten and divides 10. The two therefore give the same `m`. */
@@ -810,8 +1045,18 @@ export interface ProductionVolumes {
   /** Display mask, vq > 0.15 (`_Romeo_Mask`). Julia has only one mask, so the
    *  estimator mask stands in for both there. */
   displayMask?: Float32Array;
-  /** Relaxation weight (`_CLEAR-SWI_relaxation_weight`). ICE only. */
+  /** Relaxation weight (`_CLEAR-SWI_relaxation_weight`) exactly as the recon
+   *  emitted it: already gated, and therefore only valid at the strength the run
+   *  used. ICE only. */
   relaxWeight?: Float32Array;
+  /** The UNGATED weight `max(w_vq, w_keepdark)` (ICE `PhaseTrustWeight`). It
+   *  depends on neither the tanh scale nor the strength, so it stays valid
+   *  wherever the strength slider goes - which is what makes "Strong" exact at
+   *  any position and lets "Balanced" be re-gated. */
+  phaseTrustWeight?: Float32Array;
+  /** Grid, needed because the clustering gate's kernel is specified in mm. */
+  dims?: [number, number, number];
+  pixdimMm?: [number, number, number];
   /** The phase mask the recon shipped (`_CLEAR-SWI_phasemask` / Julia
    *  `swiphase`). Never an input to the recompute - it is the thing being
    *  reproduced - but inverting it recovers `m` without a header (see
@@ -845,7 +1090,17 @@ export interface ProductionStatus {
   strengthSource: "recovered" | "declared" | "unknown";
   convention: StrengthConvention;
   hasRelaxWeight: boolean;
+  /** True when the ungated weight is available, i.e. "Strong" and a re-gated
+   *  "Balanced" can be offered. */
+  hasPhaseTrustWeight: boolean;
   hasDisplayMask: boolean;
+  /** The strength ICE recorded on the series (`ImageTypeText`, `STRENGTH_<n>`)
+   *  or CLEAR-SWI.jl wrote to `settings_swi.txt`. Authoritative when present. */
+  strengthDeclared: number | null;
+  /** The strength implied by inverting `m` against the weighted median. Present
+   *  independently of the declared one so the two can be checked against each
+   *  other; they agree to within the field's uint12 quantisation. */
+  strengthRecovered: number | null;
   /** True when the relaxation weight is not identically 1, i.e. the relaxation
    *  actually does something on this dataset. */
   relaxActive: boolean;
@@ -899,25 +1154,25 @@ export function resolveProduction(v: ProductionVolumes): ProductionStatus {
     scale = scaleCrossCheck;
     scaleSource = "shippedMask";
   }
-  if (scale > 0 && weightedMedian != null) {
-    strength = strengthFromScale(weightedMedian, scale, convention);
-    if (strength != null) strengthSource = "recovered";
+  const strengthRecovered =
+    scale > 0 && weightedMedian != null
+      ? strengthFromScale(weightedMedian, scale, convention)
+      : null;
+  const strengthDeclared =
+    v.declaredStrength != null && v.declaredStrength > 0 ? v.declaredStrength : null;
+  // The declared value wins: it is what the protocol actually set, while the
+  // recovered one inherits the uint12 quantisation of the exported field.
+  // Keeping both lets a real disagreement show.
+  if (strengthDeclared != null) {
+    strength = strengthDeclared;
+    strengthSource = "declared";
+  } else if (strengthRecovered != null) {
+    strength = strengthRecovered;
+    strengthSource = "recovered";
   }
   if (scaleSource === "none" && weightedMedian != null) {
-    const declared = v.declaredStrength;
-    if (declared != null && declared > 0) {
-      scale = scaleFromStrength(weightedMedian, declared, convention);
-      strength = declared;
-      strengthSource = "declared";
-    } else {
-      scale = scaleFromStrength(weightedMedian, 0, convention);
-      strength = null;
-    }
+    scale = scaleFromStrength(weightedMedian, strengthDeclared ?? 0, convention);
     scaleSource = "reduction";
-  }
-  if (strength == null && v.declaredStrength != null && v.declaredStrength > 0) {
-    strength = v.declaredStrength;
-    strengthSource = "declared";
   }
 
   let relaxActive = false;
@@ -938,7 +1193,10 @@ export function resolveProduction(v: ProductionVolumes): ProductionStatus {
     strength,
     strengthSource,
     convention,
+    strengthDeclared,
+    strengthRecovered,
     hasRelaxWeight: !!v.relaxWeight,
+    hasPhaseTrustWeight: !!(v.phaseTrustWeight && v.displayMask && v.dims),
     hasDisplayMask: !!v.displayMask,
     relaxActive,
   };
@@ -996,9 +1254,39 @@ export const DEFAULT_SLIDER_ICE_STRENGTH = 40;
 export interface ProductionParams {
   /** Scaling strength in ICE scaling strength units. */
   iceStrength: number;
-  /** Soft relaxation: false = relaxation mode = 1 (off), true = `= 2`
-   *  ("Balanced", ICE's default). */
-  relax: boolean;
+  /** Soft relaxation, ICE relaxation mode. */
+  relaxation: RelaxationMode;
+}
+
+/**
+ * The relaxation weight a mode implies at the current strength.
+ *
+ *  - off      -> null (no blend at all)
+ *  - strong   -> the ungated weight, untouched. Independent of the strength, so
+ *                exact wherever the slider is.
+ *  - balanced -> the ungated weight re-gated against the phase mask at THIS
+ *                strength. Falls back to the recon's exported weight when the
+ *                ungated one is absent, which is only valid at the strength the
+ *                run used.
+ */
+export function relaxationWeightFor(
+  v: ProductionVolumes,
+  mode: RelaxationMode,
+  phaseMask: Float32Array,
+): Float32Array | null {
+  if (mode === "off") return null;
+  const wPre = v.phaseTrustWeight;
+  if (mode === "strong") return wPre ?? null;
+  if (wPre && v.displayMask && v.dims) {
+    return clusteringGate(
+      wPre,
+      phaseMask,
+      v.displayMask,
+      v.dims,
+      v.pixdimMm ?? [1, 1, 1],
+    );
+  }
+  return v.relaxWeight ?? null;
 }
 
 /**
@@ -1018,7 +1306,9 @@ export function productionPhaseMask(
   p: ProductionParams,
 ): Float32Array {
   const f = tanhPhaseMask(v.field, scaleAtStrength(status, p.iceStrength));
-  if (p.relax && v.relaxWeight) relaxTowardNeutral(f, v.relaxWeight);
+  // The gate reads the STOCK mask, before the blend - the same order ICE uses.
+  const w = relaxationWeightFor(v, p.relaxation, f);
+  if (w) relaxTowardNeutral(f, w);
   if (v.displayMask) applyNeutralOutside(f, v.displayMask);
   return f;
 }
@@ -1197,7 +1487,7 @@ export class SwiPipeline {
   }
 
   private prodMaskKey(p: SwiParams): string {
-    return `${p.phaseStrength}:${p.relax}`;
+    return `${p.phaseStrength}:${p.relaxation}`;
   }
 
   /**
@@ -1218,7 +1508,7 @@ export class SwiPipeline {
     const data = productionPhaseMask(
       this.production as ProductionVolumes,
       this.productionStatus as ProductionStatus,
-      { iceStrength: iceStrengthOf(p.phaseStrength), relax: p.relax },
+      { iceStrength: iceStrengthOf(p.phaseStrength), relaxation: p.relaxation },
     );
     this.prodMaskCache = { key, data };
     return data;

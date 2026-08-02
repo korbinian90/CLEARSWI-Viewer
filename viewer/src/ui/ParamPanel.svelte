@@ -2,8 +2,10 @@
   // Right-panel live tuning of the CLEAR-SWI recomputation. Active only when a
   // multi-echo combined magnitude AND a phase volume are loaded. Mutating any
   // control updates the bound `params`; App re-runs the pipeline reactively.
+  import { RELAXATION_WIP } from "../processing/swi";
   import type {
     ProductionStatus,
+    RelaxationMode,
     SwiParams,
     MagCombine,
     PhaseScalingType,
@@ -57,13 +59,53 @@
    *  recon's rather than an estimate from the magnitude. */
   const exactScale = $derived(!!production && production.scaleSource !== "none");
 
-  /** The soft relaxation needs the exported weight; it has no meaning without
-   *  it and the checkbox is hidden rather than shown doing nothing. */
-  const relaxAvailable = $derived(exactScale && !!production?.hasRelaxWeight);
+  /** The soft relaxation needs an exported weight of some kind; without one the
+   *  control is hidden rather than shown doing nothing. */
+  const relaxAvailable = $derived(
+    exactScale && !!(production?.hasRelaxWeight || production?.hasPhaseTrustWeight),
+  );
+
+  /** "Strong" is the ungated weight, so it needs the ungated weight. ICE does not
+   *  export it yet; without it the option stays visible but disabled, because
+   *  silently substituting the gated weight would be a different image wearing
+   *  the wrong label. */
+  const strongAvailable = $derived(!!production?.hasPhaseTrustWeight);
+
+  const RELAXATIONS: { value: RelaxationMode; label: string; hint: string }[] = [
+    {
+      value: "off",
+      label: "Off",
+      hint: "The stock tanh mask, w = 1 everywhere.",
+    },
+    {
+      value: "balanced",
+      label: "Balanced (default)",
+      hint:
+        "Relax the mask toward the neutral tissue level only where the darkness is " +
+        "spatially extended, so veins and microbleeds stay dark. ICE's default.",
+    },
+    {
+      value: "strong",
+      label: "Strong",
+      hint:
+        "The same weighting without the clustering gate: more artifact removal, " +
+        "measurably less contrast on small round findings.",
+    },
+  ];
+
 
   /** The strength slider is in CLEAR-SWI.jl units (0..10); ICE's scaling strength is
    *  ten times that, and the ICE number is the one a user takes to the scanner. */
   const iceStrength = $derived(Math.round(params.phaseStrength * 10));
+  /** Balanced is re-derived at the current strength only when the ungated weight
+   *  is available. Otherwise it is the weight the recon exported, which was
+   *  computed against the mask at ITS strength and drifts as the slider moves. */
+  const balancedIsStale = $derived(
+    params.relaxation === "balanced" &&
+      !production?.hasPhaseTrustWeight &&
+      production?.strength != null &&
+      Math.abs(iceStrength - production.strength) > 0.5,
+  );
 
   // The panel only renders while the Recompute SWI accordion section is open, so
   // it is always the active view here; controls are live once the deferred
@@ -175,20 +217,43 @@
       {/if}
 
       {#if relaxAvailable}
-        <label
-          class="ctl checkbox"
-          title="ICE relaxation mode: off = 1 (stock tanh mask), on = 2 (Balanced), which is ICE's default. Blends the mask back toward the neutral tissue level wherever the recon's exported weight says the phase cannot be trusted."
-        >
-          <input type="checkbox" bind:checked={params.relax} />
-          soft relaxation
+        <label class="ctl">
+          Relaxation
+          <select bind:value={params.relaxation}>
+            {#each RELAXATIONS as o}
+              <option
+                value={o.value}
+                disabled={o.value === "strong" && !strongAvailable}
+                title={o.hint}
+              >
+                {o.label}{o.value === "strong" && !strongAvailable ? " (needs export)" : ""}
+              </option>
+            {/each}
+          </select>
+        </label>
+        <p class="subhint">
+          ICE <code>relaxation mode = {RELAXATION_WIP[params.relaxation]}</code>
           {#if !production?.relaxActive}
             <span
               class="subtle"
               title="The exported weight is 1 everywhere, so the relaxation changes nothing on this dataset - it is either off in the recon or nothing here triggers it."
-            >(no effect here)</span>
+            >- no effect on this dataset</span>
           {/if}
-        </label>
-        <p class="subhint">ICE <code>relaxation mode = {params.relax ? 2 : 1}</code></p>
+        </p>
+        {#if !strongAvailable}
+          <p class="subhint">
+            Strong needs ICE's ungated <code>PhaseTrustWeight</code>, which is not
+            exported yet. It cannot be derived from the Balanced weight: the
+            clustering gate is not invertible.
+          </p>
+        {/if}
+        {#if balancedIsStale}
+          <p class="subhint warnline">
+            The exported weight was computed at <code>scaling strength = {production?.strength?.toFixed(0)}</code>,
+            so away from that strength Balanced is approximate - the gate reads the
+            mask, and the mask moved. Strong is strength-independent.
+          </p>
+        {/if}
       {/if}
 
       <label class="ctl">
@@ -287,6 +352,9 @@
   .subtle {
     color: #777;
     font-size: 0.9em;
+  }
+  .warnline {
+    color: #c9a247;
   }
   fieldset {
     border: 1px solid #2c2c33;

@@ -68,7 +68,8 @@ export interface OutputKind {
     | "voxelQuality"
     | "estimatorMask"
     | "displayMask"
-    | "relaxWeight";
+    | "relaxWeight"
+    | "phaseTrustWeight";
 }
 
 // Order matters: longer / more specific postfixes come before the prefixes
@@ -141,6 +142,23 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     exact: ["relaxation_weight", "relaxweight", "vq_soft_weight"],
     requirement: "Needs the relaxation-weight export (ICE only)",
     recomputeInput: "relaxWeight",
+  },
+  {
+    // ICE `PhaseTrustWeight`: the UNGATED soft-relaxation weight,
+    // `max(w_vq, w_keepdark)`, before the clustering gate is applied. It depends
+    // on neither the tanh scale nor the scaling strength, which is exactly why
+    // it is worth having: the gated weight next door is only valid at the
+    // strength the run used, while this one lets the viewer offer "Strong" and
+    // re-derive "Balanced" at any strength.
+    id: "phase_trust_weight",
+    label: "Phase-trust weight (ungated)",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_phase_trust_weight", "_phasetrustweight"],
+    exact: ["phase_trust_weight", "phasetrustweight", "w_pre"],
+    requirement: "Needs an ICE export of PhaseTrustWeight",
+    recomputeInput: "phaseTrustWeight",
   },
   {
     id: "clearswi",
@@ -445,6 +463,11 @@ export const OUTPUT_CATALOG: OutputKind[] = [
 export interface DicomMeta {
   /** ImageType (0008,0008), e.g. `["ORIGINAL","PRIMARY","M","ND","SWI"]`. */
   imageType?: string[];
+  /** dcm2niix's `ImageTypeText`: the FULL image-type text, before the Enhanced
+   *  MR conversion collapses element 4 to `NONE`. This is where ICE's
+   *  `STRENGTH_<n>` token survives - the scaling strength really does reach the
+   *  viewer. */
+  imageTypeText?: string[];
   seriesDescription?: string;
   protocolName?: string;
   echoTime?: number;
@@ -747,6 +770,37 @@ const JULIA_STEM_ROLE: Record<string, OutputKind["recomputeInput"]> = {
   vqmask: "estimatorMask",
   estimator_mask: "estimatorMask",
 };
+
+/**
+ * The ICE scaling strength as recorded on the filtered-phase
+ * series' image type.
+ *
+ * ICE appends it as an `ImageTypeValue4` element, `STRENGTH_15`. The standard
+ * DICOM `ImageType` element 4 collapses to `NONE` in Enhanced MR conversion -
+ * which is why this was long believed lost - but dcm2niix also emits the
+ * untouched text as `ImageTypeText`, and the token survives there. dcm2niix
+ * splits on underscores, so it arrives either as one `STRENGTH_15` token or as
+ * the pair `"STRENGTH", "15"`; both forms are accepted.
+ *
+ * Returned in ICE units. Null when the token is absent, which is the normal case
+ * for any series other than the filtered phase.
+ */
+export function strengthFromImageType(tokens?: string[]): number | null {
+  if (!tokens) return null;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = String(tokens[i]).trim();
+    const joined = /^strength[_-]?(\d+(?:\.\d+)?)$/i.exec(t);
+    if (joined) {
+      const v = Number(joined[1]);
+      if (Number.isFinite(v) && v > 0) return v;
+    }
+    if (/^strength$/i.test(t) && i + 1 < tokens.length) {
+      const v = Number(String(tokens[i + 1]).trim());
+      if (Number.isFinite(v) && v > 0) return v;
+    }
+  }
+  return null;
+}
 
 /**
  * Read the phase scaling strength out of a CLEAR-SWI.jl `settings_swi.txt`.

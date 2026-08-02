@@ -32,6 +32,12 @@ export interface NiftiVolume {
    *  spec and is reported as such rather than coerced to 1. */
   sclSlope: number;
   sclInter: number;
+  /** Voxel size in mm, `pixdim[1..3]`. The relaxation's clustering gate is
+   *  specified in millimetres (ICE `SIGMA_DENS_MM`), so reproducing it needs the
+   *  physical spacing, not just the index grid. Zero/absent entries fall back to
+   *  1 mm so a header without pixdim degrades to voxel units rather than to a
+   *  zero-width kernel. */
+  pixdimMm: [number, number, number];
 }
 
 /** Wrap an image ArrayBuffer in the typed array matching the NIfTI datatype. */
@@ -96,6 +102,11 @@ export async function parseNifti(file: File): Promise<NiftiVolume> {
     littleEndian: header.littleEndian,
     sclSlope: slope,
     sclInter: inter,
+    pixdimMm: [
+      header.pixDims?.[1] > 0 ? header.pixDims[1] : 1,
+      header.pixDims?.[2] > 0 ? header.pixDims[2] : 1,
+      header.pixDims?.[3] > 0 ? header.pixDims[3] : 1,
+    ],
   };
 }
 

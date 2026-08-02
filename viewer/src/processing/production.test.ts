@@ -7,6 +7,9 @@
 import { describe, it, expect } from "vitest";
 import {
   applyNeutralOutside,
+  clusteringGate,
+  relaxationWeightFor,
+  smoothInPlane,
   DEFAULT_SLIDER_ICE_STRENGTH,
   iceStrengthOf,
   NEUTRAL_LEVEL,
@@ -330,7 +333,7 @@ describe("productionPhaseMask", () => {
   it("reproduces the shipped mask at the shipped strength, relaxation off", () => {
     const got = productionPhaseMask(vol, status, {
       iceStrength: shipped,
-      relax: false,
+      relaxation: "off" as const,
     });
     const want = tanhPhaseMask(field, 2);
     for (let i = 0; i < 4; i++) expect(got[i]).toBeCloseTo(want[i], 6);
@@ -341,7 +344,7 @@ describe("productionPhaseMask", () => {
     // the recon exists to prevent, so there is no switch for it.
     const got = productionPhaseMask(vol, status, {
       iceStrength: shipped,
-      relax: false,
+      relaxation: "off" as const,
     });
     expect(got[4]).toBe(1);
     expect(got[5]).toBe(1);
@@ -350,11 +353,11 @@ describe("productionPhaseMask", () => {
   it("applies the exported weight when the relaxation is on", () => {
     const off = productionPhaseMask(vol, status, {
       iceStrength: shipped,
-      relax: false,
+      relaxation: "off" as const,
     });
     const on = productionPhaseMask(vol, status, {
       iceStrength: shipped,
-      relax: true,
+      relaxation: "balanced" as const,
     });
     // voxel 2 carries w = 0.5, so it moves halfway to the neutral level
     expect(on[2]).toBeCloseTo(NEUTRAL_LEVEL + 0.5 * (off[2] - NEUTRAL_LEVEL), 6);
@@ -366,7 +369,7 @@ describe("productionPhaseMask", () => {
   it("halving the strength halves the scale", () => {
     const half = productionPhaseMask(vol, status, {
       iceStrength: shipped * 2,
-      relax: false,
+      relaxation: "off" as const,
     });
     const want = tanhPhaseMask(field, 1);
     for (let i = 0; i < 4; i++) expect(half[i]).toBeCloseTo(want[i], 6);
@@ -440,5 +443,172 @@ describe("swiMagnitude", () => {
     let mx = 0;
     for (const v of out) if (v > mx) mx = v;
     expect(mx).toBeCloseTo(1, 6);
+  });
+});
+
+describe("smoothInPlane (ICE's box cascade)", () => {
+  const dims: [number, number, number] = [16, 16, 3];
+  const pd: [number, number, number] = [1, 1, 1];
+
+  it("preserves a constant field", () => {
+    const a = new Float32Array(16 * 16 * 3).fill(2.5);
+    const out = smoothInPlane(a, dims, 3, pd);
+    for (const v of out) expect(v).toBeCloseTo(2.5, 4);
+  });
+
+  it("conserves the mean of an impulse and spreads it", () => {
+    const a = new Float32Array(16 * 16 * 3);
+    a[1 * 256 + 8 * 16 + 8] = 1;
+    const out = smoothInPlane(a, dims, 2, pd);
+    let sum = 0;
+    for (let i = 0; i < 256; i++) sum += out[256 + i];
+    // ICE's shrinking-window edges are not mass-conserving at the border, but an
+    // impulse well inside the slice is.
+    expect(sum).toBeCloseTo(1, 3);
+    expect(out[1 * 256 + 8 * 16 + 8]).toBeLessThan(1);
+    expect(out[1 * 256 + 8 * 16 + 9]).toBeGreaterThan(0);
+  });
+
+  it("does not smooth across slices", () => {
+    const a = new Float32Array(16 * 16 * 3);
+    for (let i = 0; i < 256; i++) a[256 + i] = 1; // middle slice only
+    const out = smoothInPlane(a, dims, 3, pd);
+    for (let i = 0; i < 256; i++) {
+      expect(out[i]).toBe(0);
+      expect(out[512 + i]).toBe(0);
+    }
+  });
+
+  it("scales the kernel with the voxel size, not the index grid", () => {
+    const a = new Float32Array(16 * 16 * 3);
+    a[1 * 256 + 8 * 16 + 8] = 1;
+    const fine = smoothInPlane(a, dims, 3, [0.5, 0.5, 1]);
+    const coarse = smoothInPlane(a, dims, 3, [2, 2, 1]);
+    // 3 mm is 6 voxels on the fine grid and 1.5 on the coarse one, so the fine
+    // grid must spread the impulse further (lower peak).
+    expect(fine[1 * 256 + 8 * 16 + 8]).toBeLessThan(coarse[1 * 256 + 8 * 16 + 8]);
+  });
+});
+
+describe("clusteringGate", () => {
+  const nx = 24, ny = 24, nz = 2;
+  const dims: [number, number, number] = [nx, ny, nz];
+  const pd: [number, number, number] = [1, 1, 1];
+  const n = nx * ny * nz;
+  const mask = new Float32Array(n).fill(1);
+  const idx = (x: number, y: number, z: number) => z * nx * ny + y * nx + x;
+
+  /** A bright mask with one dark blob (extended) and one dark speck (isolated). */
+  function maskWithBlobAndSpeck(): Float32Array {
+    const f = new Float32Array(n).fill(0.95);
+    for (let z = 0; z < nz; z++) {
+      for (let y = 3; y < 11; y++) for (let x = 3; x < 11; x++) f[idx(x, y, z)] = 0.1;
+      f[idx(19, 19, z)] = 0.1;
+    }
+    return f;
+  }
+
+  it("keeps the isolated speck dark and lets the extended blob relax", () => {
+    const wPre = new Float32Array(n).fill(0.2); // everything "wants" relaxing
+    const w = clusteringGate(wPre, maskWithBlobAndSpeck(), mask, dims, pd);
+    const blob = w[idx(7, 7, 0)];
+    const speck = w[idx(19, 19, 0)];
+    // w near wPre = relaxation allowed; w near 1 = refused.
+    expect(blob).toBeLessThan(0.5);
+    expect(speck).toBeGreaterThan(0.9);
+    expect(speck).toBeGreaterThan(blob);
+  });
+
+  it("never relaxes more than the ungated weight asks for", () => {
+    const wPre = new Float32Array(n).fill(0.3);
+    const w = clusteringGate(wPre, maskWithBlobAndSpeck(), mask, dims, pd);
+    // The gate can only move w toward 1, never below wPre.
+    for (let i = 0; i < n; i++) expect(w[i]).toBeGreaterThanOrEqual(0.3 - 1e-5);
+  });
+
+  it("is the identity on an all-neutral ungated weight", () => {
+    const w = clusteringGate(
+      new Float32Array(n).fill(1),
+      maskWithBlobAndSpeck(),
+      mask,
+      dims,
+      pd,
+    );
+    for (let i = 0; i < n; i++) expect(w[i]).toBeCloseTo(1, 5);
+  });
+
+  it("leaves the region outside the display mask neutral", () => {
+    const half = new Float32Array(n);
+    for (let i = 0; i < n; i++) half[i] = i % nx < 12 ? 1 : 0;
+    const w = clusteringGate(
+      new Float32Array(n).fill(0),
+      new Float32Array(n).fill(0.1),
+      half,
+      dims,
+      pd,
+    );
+    // ICE forces the outside to 1 and only THEN applies the final 1 mm
+    // smoothing, so the in-mask values bleed a voxel or two past the boundary -
+    // this reproduces that rather than fixing it. Well outside, w is exactly 1;
+    // and the final mask overrides the whole outside region anyway
+    // (`applyNeutralOutside`), so the bleed never reaches an image.
+    for (let z = 0; z < nz; z++) {
+      for (let y = 0; y < ny; y++) {
+        expect(w[idx(nx - 1, y, z)]).toBeCloseTo(1, 5);
+        expect(w[idx(16, y, z)]).toBeCloseTo(1, 5);
+      }
+    }
+  });
+
+  it("responds to the strength, which is the whole point", () => {
+    // Two phase masks from the same field at different scales: the darker one has
+    // a larger extended region, so the gate must permit more relaxation.
+    const field = new Float32Array(n);
+    for (let i = 0; i < n; i++) field[i] = 1;
+    const wPre = new Float32Array(n).fill(0.2);
+    const wide = clusteringGate(wPre, tanhPhaseMask(field, 0.3), mask, dims, pd);
+    const narrow = clusteringGate(wPre, tanhPhaseMask(field, 3), mask, dims, pd);
+    let mWide = 0, mNarrow = 0;
+    for (let i = 0; i < n; i++) { mWide += wide[i]; mNarrow += narrow[i]; }
+    expect(mWide / n).toBeLessThan(mNarrow / n);
+  });
+});
+
+describe("relaxationWeightFor", () => {
+  const n = 8 * 8 * 2;
+  const dims: [number, number, number] = [8, 8, 2];
+  const base = {
+    field: new Float32Array(n),
+    displayMask: new Float32Array(n).fill(1),
+    relaxWeight: new Float32Array(n).fill(0.4),
+    dims,
+    pixdimMm: [1, 1, 1] as [number, number, number],
+  };
+  const f = new Float32Array(n).fill(0.2);
+
+  it("off means no weight at all", () => {
+    expect(relaxationWeightFor(base, "off", f)).toBeNull();
+  });
+
+  it("strong is the ungated weight untouched", () => {
+    const wPre = new Float32Array(n).fill(0.3);
+    const got = relaxationWeightFor({ ...base, phaseTrustWeight: wPre }, "strong", f);
+    expect(got).toBe(wPre);
+  });
+
+  it("strong is unavailable without the ungated weight", () => {
+    expect(relaxationWeightFor(base, "strong", f)).toBeNull();
+  });
+
+  it("balanced re-gates the ungated weight when it is there", () => {
+    const wPre = new Float32Array(n).fill(0.3);
+    const got = relaxationWeightFor({ ...base, phaseTrustWeight: wPre }, "balanced", f);
+    expect(got).not.toBeNull();
+    expect(got).not.toBe(wPre);
+    expect(got).not.toBe(base.relaxWeight);
+  });
+
+  it("balanced falls back to the recon's exported weight without it", () => {
+    expect(relaxationWeightFor(base, "balanced", f)).toBe(base.relaxWeight);
   });
 });

@@ -6,6 +6,7 @@
     classify,
     detectJuliaWritesteps,
     readJuliaStrength,
+    strengthFromImageType,
     OUTPUT_CATALOG,
     OUTPUT_GROUPS,
     type ClassifiedOutput,
@@ -85,7 +86,7 @@
     // ICE's own default for the soft relaxation is relaxation mode = 2
     // ("Balanced"), so the viewer opens the same way. A no-op when the recon did
     // not export the weight.
-    relax: true,
+    relaxation: "balanced",
   });
   /** Provenance of the folder, and the strength it declares (Julia only). */
   let juliaFolder = $state(false);
@@ -122,6 +123,21 @@
   // Monotonic id so stale results (superseded by a newer parameter change) are
   // ignored when they arrive.
   let recomputeToken = 0;
+
+  /** ICE's scaling strength, read off the filtered-phase series' image type. The
+   *  filtered phase is the only series that carries it, so the lookup is by
+   *  recompute role rather than over every sidecar. */
+  function iceDeclaredStrength(
+    classified: ClassifiedOutput[],
+    meta: Map<string, DicomMeta> | undefined,
+  ): number | null {
+    for (const o of classified) {
+      if (o.kind?.recomputeInput !== "filteredPhase") continue;
+      const s = strengthFromImageType(meta?.get(o.file.name)?.imageTypeText);
+      if (s != null) return s;
+    }
+    return null;
+  }
 
   function teardownWorker() {
     if (worker) {
@@ -240,6 +256,7 @@
   const estimatorMaskItem = $derived.by(() => byRole("estimatorMask"));
   const displayMaskItem = $derived.by(() => byRole("displayMask"));
   const relaxWeightItem = $derived.by(() => byRole("relaxWeight"));
+  const phaseTrustWeightItem = $derived.by(() => byRole("phaseTrustWeight"));
   // The shipped phase mask. Not a recompute input - it is the thing being
   // reproduced - but inverting it recovers the tanh scale without a header.
   const shippedMaskItem = $derived.by(
@@ -379,7 +396,14 @@
       // selection (which still holds non-NIfTI files) is in hand. On the ICE side
       // it is recovered from the header instead (see `resolveProduction`).
       juliaFolder = detectJuliaWritesteps(files);
-      declaredStrength = await readJuliaStrength(files);
+      // The scaling strength, from whichever side wrote it down. ICE records it
+      // on the filtered-phase series' image type (`STRENGTH_15`), which survives
+      // DICOM conversion in dcm2niix's `ImageTypeText` even though the standard
+      // ImageType element 4 collapses to NONE. CLEAR-SWI.jl writes it into
+      // settings_swi.txt instead, in Julia units.
+      declaredStrength = juliaFolder
+        ? await readJuliaStrength(files)
+        : iceDeclaredStrength(classified, dicomMeta);
       selectedKey = defaultSelection();
       // Pre-decompress the smaller outputs in the background for fast switching.
       void preloadDecompressed(classified, token);
@@ -424,6 +448,7 @@
       estimatorMaskFile: estimatorMaskItem?.file,
       displayMaskFile: displayMaskItem?.file,
       relaxWeightFile: relaxWeightItem?.file,
+      phaseTrustWeightFile: phaseTrustWeightItem?.file,
       shippedMaskFile: shippedMaskItem?.file,
       declaredStrength,
       convention: juliaFolder ? "julia" : "ice",
@@ -449,7 +474,7 @@
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
       correctSensitivity: params.correctSensitivity,
-      relax: params.relax,
+      relaxation: params.relaxation,
       // Only read (depend on) mipSlices when the mIP view is active, so changing
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,

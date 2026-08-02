@@ -67,6 +67,9 @@ interface InitMsg {
   /** `_CLEAR-SWI_phasemask` / Julia `swiphase` - the mask the recon shipped.
    *  Used only to recover `m` by inversion, never as a recompute input. */
   shippedMaskFile?: File;
+  /** ICE `PhaseTrustWeight`: the UNGATED relaxation weight. With it the viewer
+   *  can offer "Strong" and re-gate "Balanced" at any strength. */
+  phaseTrustWeightFile?: File;
   /** Scaling strength read out of band (Julia `settings_swi.txt`). */
   declaredStrength?: number | null;
   convention?: StrengthConvention;
@@ -141,13 +144,15 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
       // fallback phase (raw `_Aspire_P`) has an unrelated slope, and the check
       // against the intercept is what rejects it: `RescaleSlope * 2048 ==
       // -RescaleIntercept` only holds on the filtered-phase series.
-      const [vq, estMask, dispMask, relaxW, shippedMaskVol] = await Promise.all([
-        parseOptional(msg.voxelQualityFile),
-        parseOptional(msg.estimatorMaskFile),
-        parseOptional(msg.displayMaskFile),
-        parseOptional(msg.relaxWeightFile),
-        parseOptional(msg.shippedMaskFile),
-      ]);
+      const [vq, estMask, dispMask, relaxW, shippedMaskVol, wPre] =
+        await Promise.all([
+          parseOptional(msg.voxelQualityFile),
+          parseOptional(msg.estimatorMaskFile),
+          parseOptional(msg.displayMaskFile),
+          parseOptional(msg.relaxWeightFile),
+          parseOptional(msg.shippedMaskFile),
+          parseOptional(msg.phaseTrustWeightFile),
+        ]);
       const nxyz = mag.nxyz;
       const fit = (v: NiftiVolume | null): Float32Array | undefined =>
         v && v.data.length >= nxyz ? v.data.subarray(0, nxyz) : undefined;
@@ -160,7 +165,12 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         // both roles there.
         displayMask: fit(dispMask) ?? fit(estMask),
         relaxWeight: fit(relaxW),
+        phaseTrustWeight: fit(wPre),
         shippedMask: fit(shippedMaskVol),
+        // The clustering gate's kernel is specified in millimetres, so it needs
+        // the grid as well as the voxels.
+        dims: [mag.dims[0], mag.dims[1], mag.dims[2]],
+        pixdimMm: phase.pixdimMm,
         headerScale: scaleFromRescale(phase.sclSlope, phase.sclInter),
         declaredStrength: msg.declaredStrength ?? null,
         convention: msg.convention ?? "ice",
