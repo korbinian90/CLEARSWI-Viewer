@@ -209,12 +209,24 @@
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  const magInputItem = $derived.by(() => {
+  // Per-echo magnitude for the recompute. Prefer the recon's own chain input
+  // (`pnMagnitude`, ICE `_PN_Mag` from chain-input magnitude export) over `_Aspire_M`: under PNAC
+  // those are different lineages, and the sensitivity correction is estimated on
+  // the former, so pairing it with the latter deepens the receive bias instead of
+  // removing it. Same prefer-then-fall-back shape as `phaseInputItem` below.
+  const pnMagInputItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "pnMagnitude") return o;
+    }
+    return null;
+  });
+  const aspireMagInputItem = $derived.by(() => {
     for (const o of presentMap.values()) {
       if (o.kind?.recomputeInput === "magnitude") return o;
     }
     return null;
   });
+  const magInputItem = $derived(pnMagInputItem ?? aspireMagInputItem);
   // Phase for the mask: prefer the pre-tanh high-pass-filtered combined phase
   // (`filteredPhase`), which reproduces the recon's phase mask. Fall back to the
   // raw combined phase (`phase`, e.g. _Aspire_P) only when no filtered phase was

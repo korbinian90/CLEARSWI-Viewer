@@ -90,6 +90,17 @@ describe("matchKind", () => {
     expect(idOf("EnhancedMRImage_CLEAR-SWI_CLEAR-SWI")).toBe("clearswi");
   });
 
+  it("recognises the CLEAR-SWI chain input magnitude, chain-input magnitude export", () => {
+    // ICE `_PN_Mag`: the per-echo magnitude the chain actually consumes. Kept
+    // short deliberately so the 64-char DICOM LO limit cannot eat the postfix.
+    expect(idOf("EnhancedMRImage_CLEAR-SWI_v3_PN_Mag")).toBe(
+      "clearswi_input_mag",
+    );
+    expect(idOf("proto_pn_mag")).toBe("clearswi_input_mag");
+    // and it must not steal the ordinary combined magnitude
+    expect(idOf("proto_Aspire_M")).toBe("combined_mag");
+  });
+
   it("prefers the longer pattern at the same offset", () => {
     expect(idOf("proto_CLEAR-SWI_mag")).toBe("clearswi_mag");
     expect(idOf("proto_CLEAR-SWI_mIP")).toBe("clearswi_mip");

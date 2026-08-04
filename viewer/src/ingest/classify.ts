@@ -59,6 +59,7 @@ export interface OutputKind {
     | "magnitude"
     | "phase"
     | "filteredPhase"
+    | "pnMagnitude"
     | "sensitivityField"
     | "echoCombined"
     | "correctedMag"
@@ -203,6 +204,22 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "gray",
     patterns: ["_clear_swi"],
     exact: ["swi", "clearswi", "clear_swi", "swi_final"],
+  },
+  {
+    // ICE only, from chain-input magnitude export. The per-echo magnitude that actually enters the
+    // CLEAR-SWI chain. Under PNAC that is the prescan-normalized magnitude, and
+    // `_Aspire_M` is NOT it (that one comes off the ASPIRE combine, upstream of
+    // PreScanNormalize). Preferred over `_Aspire_M` as the recompute input, because
+    // the sensitivity correction is estimated on this lineage: applying it to the
+    // un-normalized echoes deepens the receive bias instead of removing it.
+    id: "clearswi_input_mag",
+    label: "CLEAR-SWI input magnitude (per echo)",
+    group: "Coil combination",
+    role: "magnitude",
+    defaultColormap: "gray",
+    patterns: ["_pn_mag"],
+    requirement: "ICE with chain-input magnitude export",
+    recomputeInput: "pnMagnitude",
   },
   {
     id: "echo_combined",
