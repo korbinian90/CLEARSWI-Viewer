@@ -52,12 +52,14 @@ export interface OutputKind {
   /** When set, this output can feed the live recomputation panel: the 4D
    *  per-echo magnitude (`magnitude`), the phase used for the mask
    *  (`filteredPhase` = the pre-tanh high-pass-filtered combined phase, preferred;
-   *  `phase` = the raw combined phase, used only as a fallback), or the pair used
-   *  to recover the coil-sensitivity field (`echoCombined` / `correctedMag`). */
+   *  `phase` = the raw combined phase, used only as a fallback), the recon's own
+   *  coil-sensitivity field (`sensitivityField`, preferred when exported), or the
+   *  pair it can otherwise be recovered from (`echoCombined` / `correctedMag`). */
   recomputeInput?:
     | "magnitude"
     | "phase"
     | "filteredPhase"
+    | "sensitivityField"
     | "echoCombined"
     | "correctedMag"
     // The production phase-mask set. These four
@@ -230,8 +232,11 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     recomputeInput: "correctedMag",
   },
   {
-    // CLEAR-SWI.jl `writesteps` only. The smooth coil-sensitivity (receive bias)
-    // field that is divided out of the echo-combined magnitude.
+    // The smooth coil-sensitivity (receive bias) field that is divided out of the
+    // echo-combined magnitude. CLEAR-SWI.jl `writesteps` always has it; ICE exports
+    // it with the sensitivity-field export. When present it is used DIRECTLY instead of the
+    // echoCombined/correctedMag ratio, which only recovers the same field while
+    // both of those descend from the same magnitude - see `sensitivityFactor`.
     id: "sensitivity",
     label: "Coil sensitivity field",
     group: "CLEAR-SWI steps",
@@ -239,6 +244,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "viridis",
     patterns: ["_sensitivity_field"],
     exact: ["sensitivity", "sensitivity_field"],
+    recomputeInput: "sensitivityField",
   },
   {
     // CLEAR-SWI.jl `writesteps` only: the brain mask the high-pass smoother and

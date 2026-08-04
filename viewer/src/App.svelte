@@ -233,6 +233,16 @@
   });
   const phaseInputItem = $derived(filteredPhaseItem ?? combinedPhaseItem);
   const phaseIsFiltered = $derived(filteredPhaseItem !== null);
+  // The recon's own coil-sensitivity field, when it exports one (CLEAR-SWI.jl
+  // always, ICE with the sensitivity-field export). Preferred over the pair below, which
+  // recovers the same field only while both of its inputs descend from the same
+  // magnitude - PNAC breaks that. See `sensitivityFactorFromField`.
+  const sensitivityFieldItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "sensitivityField") return o;
+    }
+    return null;
+  });
   // The pair that yields the coil-sensitivity field (field = echoCombined /
   // correctedMag). Both optional; when present, the worker recovers the field
   // and the recompute can apply it per echo before combining.
@@ -450,6 +460,7 @@
       type: "init",
       magFile: magItem.file,
       phaseFile: phaseItem.file,
+      sensitivityFieldFile: sensitivityFieldItem?.file,
       echoCombinedFile: echoCombinedItem?.file,
       correctedMagFile: correctedMagItem?.file,
       voxelQualityFile: voxelQualityItem?.file,

@@ -312,6 +312,53 @@ export function sensitivityFactor(
   return out;
 }
 
+/**
+ * The same correction factor, taken from the recon's own exported sensitivity
+ * field `b(x)` rather than reconstructed from a ratio: `f = 1/b`.
+ *
+ * Prefer this whenever the field is present. `sensitivityFactor` above divides
+ * two exported magnitudes, which recovers `b` only while both descend from the
+ * same magnitude. PNAC broke that: there the prescan-normalized magnitude feeds
+ * the CLEAR-SWI chain (and so both `echoCombined` and `correctedMag`) while the
+ * per-echo export this factor gets applied to does not. The prescan step then
+ * cancels out of the ratio, so the recovered factor carries only the smoothing
+ * correction and applying it to the un-normalized echoes leaves - in fact
+ * deepens - the receive bias it was supposed to remove. The field itself has no
+ * such assumption baked in.
+ *
+ * Same conventions as `sensitivityFactor`: normalised by its own in-signal
+ * median (the field's absolute scale is arbitrary and the downstream softplus
+ * rescale is quantile based), background left uncorrected at factor 1, and the
+ * result clamped to `[1/SENS_FACTOR_LIMIT, SENS_FACTOR_LIMIT]`.
+ */
+export function sensitivityFactorFromField(field: Float32Array): Float32Array {
+  const n = field.length;
+  const floor = SENS_SIGNAL_FRACTION * sampledQuantile(field, 0.99);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const b = field[i];
+    const f = b > floor ? 1 / b : NaN;
+    out[i] = Number.isFinite(f) ? f : NaN;
+  }
+
+  const stride = Math.max(1, Math.floor(n / 200_000));
+  const sample: number[] = [];
+  for (let i = 0; i < n; i += stride) {
+    if (Number.isFinite(out[i])) sample.push(out[i]);
+  }
+  sample.sort((a, b) => a - b);
+  const scale = sample.length ? sample[sample.length >> 1] : 1;
+  const norm = Number.isFinite(scale) && scale > 0 ? 1 / scale : 1;
+
+  for (let i = 0; i < n; i++) {
+    const f = out[i];
+    out[i] = Number.isFinite(f)
+      ? Math.min(SENS_FACTOR_LIMIT, Math.max(1 / SENS_FACTOR_LIMIT, f * norm))
+      : 1;
+  }
+  return out;
+}
+
 /** Representative phase: the last (highest-contrast) echo of a possibly-4D
  *  phase volume. The phase is assumed to be pre-high-pass-filtered upstream. */
 export function selectPhase(phase: Volume4D): Float32Array {

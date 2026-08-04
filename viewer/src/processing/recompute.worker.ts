@@ -38,6 +38,7 @@ import {
   SwiPipeline,
   scaleFromRescale,
   sensitivityFactor,
+  sensitivityFactorFromField,
   type ProductionVolumes,
   type StrengthConvention,
   type SwiParams,
@@ -55,6 +56,10 @@ interface InitMsg {
   type: "init";
   magFile: File;
   phaseFile: File;
+  /** The recon's own sensitivity field, when it exports one. Preferred over the
+   *  pair below, which only recovers the same field while both of its inputs
+   *  descend from the same magnitude (not true under PNAC). */
+  sensitivityFieldFile?: File;
   /** Optional pair for the recovered sensitivity correction. */
   echoCombinedFile?: File;
   correctedMagFile?: File;
@@ -112,11 +117,32 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
       ]);
       geom = mag;
 
-      // Recover the sensitivity field from the two exported magnitudes, if both
-      // are present. Failure here is non-fatal: the recompute just runs without
-      // sensitivity correction.
+      // The sensitivity correction, from the recon's own field when it exports
+      // one and from the two magnitudes otherwise. Failure on either path is
+      // non-fatal: the recompute just runs without sensitivity correction.
       let sensFactor: Float32Array | null = null;
-      if (msg.echoCombinedFile && msg.correctedMagFile) {
+      if (msg.sensitivityFieldFile) {
+        try {
+          const sf = await parseNifti(msg.sensitivityFieldFile);
+          if (sf.nxyz === mag.nxyz) {
+            sensFactor = sensitivityFactorFromField(
+              sf.data.subarray(0, mag.nxyz),
+            );
+          } else {
+            console.warn(
+              "sensitivity correction: the sensitivity field's dimensions do " +
+                "not match the 4D magnitude; falling back to the magnitude pair",
+            );
+          }
+        } catch (e) {
+          console.warn(
+            "sensitivity correction: could not parse the sensitivity field; " +
+              "falling back to the magnitude pair",
+            e,
+          );
+        }
+      }
+      if (!sensFactor && msg.echoCombinedFile && msg.correctedMagFile) {
         try {
           const [ec, cm] = await Promise.all([
             parseNifti(msg.echoCombinedFile),

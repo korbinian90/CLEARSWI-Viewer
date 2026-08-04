@@ -6,6 +6,7 @@ import {
   phaseToRadians,
   selectPhase,
   sensitivityFactor,
+  sensitivityFactorFromField,
   signalMask,
   softplusScale,
   SwiPipeline,
@@ -123,6 +124,54 @@ describe("sensitivityFactor", () => {
 
   it("truncates to the shorter of the two inputs", () => {
     expect(sensitivityFactor(arr(1, 2, 3), arr(1, 2)).length).toBe(2);
+  });
+});
+
+describe("sensitivityFactorFromField", () => {
+  it("normalises a constant field to 1", () => {
+    const f = sensitivityFactorFromField(arr(700, 700, 700, 700));
+    for (const v of f) expect(v).toBeCloseTo(1, 5);
+  });
+
+  it("inverts the field, up to the global scale", () => {
+    // Median of the field is 1.0, so the normalised factor is exactly 1/b.
+    const field = arr(0.5, 0.8, 1.0, 1.25, 2.0);
+    const f = sensitivityFactorFromField(field);
+    expect(pearson(f, [2, 1.25, 1, 0.8, 0.5])).toBeCloseTo(1, 6);
+    expect(f[2]).toBeCloseTo(1, 5);
+    expect(f[0]).toBeCloseTo(2, 5);
+  });
+
+  it("agrees with the ratio recovery when both are valid", () => {
+    // Same field, reached the two ways: directly, and as corrected/echoCombined
+    // where the recon divided that field out. They must give the same factor.
+    const field = arr(0.5, 0.8, 1.0, 1.25, 2.0);
+    const echoCombined = arr(1000, 1000, 1000, 1000, 1000);
+    const corrected = Float32Array.from(field, (b, i) => echoCombined[i] / b);
+    const a = sensitivityFactorFromField(field);
+    const b = sensitivityFactor(echoCombined, corrected);
+    for (let i = 0; i < a.length; i++) expect(a[i]).toBeCloseTo(b[i], 5);
+  });
+
+  it("assigns a neutral 1 below the signal floor", () => {
+    // Voxel 0 is far below 1e-3 of the 99th percentile: no correction, not a
+    // division blow-up.
+    const f = sensitivityFactorFromField(arr(0, 1000, 1000, 1000));
+    expect(f[0]).toBe(1);
+  });
+
+  it("never returns NaN or an infinity, even on an all-zero field", () => {
+    const f = sensitivityFactorFromField(arr(0, 0, 0));
+    for (const v of f) expect(Number.isFinite(v)).toBe(true);
+  });
+
+  it("bounds a divergent reciprocal", () => {
+    const f = sensitivityFactorFromField(arr(1000, 1000, 1000, 1000, 1.5));
+    for (const v of f) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(v).toBeLessThanOrEqual(32);
+      expect(v).toBeGreaterThanOrEqual(1 / 32);
+    }
   });
 });
 
