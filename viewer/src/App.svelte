@@ -19,6 +19,11 @@
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
   import {
+    groupDicomSeries,
+    orderForDisplay,
+    type DicomSeries,
+  } from "./ingest/dicomSeries";
+  import {
     DEFAULT_SWI_PARAMS,
     type ProductionStatus,
     type SwiParams,
@@ -81,6 +86,14 @@
   let activeIsQuantitative = $state(false);
   /** [cal_min, cal_max] NiiVue is displaying, reported back by BrainView. */
   let activeRange = $state<[number, number] | null>(null);
+
+  // ---- staged DICOM conversion ---------------------------------------------
+  /** Series held back from the first paint, converted in the background. */
+  let pendingSeries: DicomSeries[] = [];
+  /** Progress of that background pass, or null when idle. */
+  let converting = $state<{ done: number; total: number } | null>(null);
+  /** Header metadata accumulated across every series converted so far. */
+  let dicomMetaAll = $state<Map<string, DicomMeta>>(new Map());
 
   const effectiveColormap = $derived(colormapOverride || activeDefaultColormap);
 
@@ -394,18 +407,35 @@
       // fall back to filename matching.
       let dicomMeta: Map<string, DicomMeta> | undefined;
       if (dicomFiles.length > 0) {
-        loadingMsg = `Converting ${dicomFiles.length} DICOM file${
-          dicomFiles.length === 1 ? "" : "s"
-        } to NIfTI…`;
-        const converted = await convertDicomFolder(dicomFiles);
-        if (converted.files.length === 0 && niftiFiles.length === 0) {
+        // STAGED CONVERSION. Converting the whole folder before rendering meant
+        // 60+ series of "Converting…" before the one image anybody wants first.
+        // The ICE export encodes the SeriesDescription in the filename, so the
+        // series split is known WITHOUT converting; convert the CLEAR-SWI series
+        // alone, render it, and bring the rest up in the background.
+        const series = orderForDisplay(groupDicomSeries(dicomFiles));
+        const head = series[0];
+        const rest = series.slice(1);
+        loadingMsg =
+          series.length > 1
+            ? `Converting ${head.stem}… (${rest.length} more to follow)`
+            : `Converting ${dicomFiles.length} DICOM file${
+                dicomFiles.length === 1 ? "" : "s"
+              } to NIfTI…`;
+        const converted = await convertDicomFolder(head.files);
+        if (converted.files.length === 0 && niftiFiles.length === 0 && rest.length === 0) {
           throw new Error(
             "dcm2niix produced no NIfTI output from the DICOM files.",
           );
         }
         dicomMeta = converted.meta;
+        dicomMetaAll = converted.meta;
         // Converted volumes first so they win as the default selection.
         niftiFiles = [...converted.files, ...niftiFiles];
+        // Queue the remainder; it starts after this handler has rendered.
+        pendingSeries = rest;
+      } else {
+        pendingSeries = [];
+        dicomMetaAll = new Map();
       }
 
       // `files` (not `niftiFiles`) as the provenance sample: CLEAR-SWI.jl's
@@ -434,10 +464,66 @@
       selectedKey = defaultSelection();
       // Pre-decompress the smaller outputs in the background for fast switching.
       void preloadDecompressed(classified, token);
+      // Bring up the remaining DICOM series behind the first paint.
+      void convertRemainingSeries(token, files);
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
+    }
+  }
+
+  /**
+   * Convert the series that were held back from the first paint, one at a time,
+   * appending each to the output list as it lands.
+   *
+   * One series per dcm2niix call rather than one big call for the remainder:
+   * that is what makes the list fill in progressively instead of arriving in a
+   * single late lump, and it keeps any one failure contained to its own series.
+   *
+   * Not on-click-only, deliberately. The classifier's authoritative signal is
+   * the DICOM ImageType from the sidecar, which only exists AFTER conversion --
+   * a purely lazy list would have to label every unconverted entry from its
+   * filename and silently correct itself on click. Converting eagerly in the
+   * background keeps one source of truth, and because it runs in the dcm2niix
+   * worker it never blocks the UI. Clicking an output that has already landed is
+   * instant; the only wait is for one that has not been reached yet.
+   */
+  async function convertRemainingSeries(token: number, rawFiles: File[]) {
+    const queue = pendingSeries;
+    pendingSeries = [];
+    if (queue.length === 0) return;
+    converting = { done: 0, total: queue.length };
+    try {
+      for (const s of queue) {
+        if (token !== preloadToken) return; // a new folder was picked
+        try {
+          const c = await convertDicomFolder(s.files);
+          if (token !== preloadToken) return;
+          if (c.files.length > 0) {
+            // Merge this series' header metadata into the map the classifier
+            // already holds, then reclassify only the new files and append.
+            const meta = new Map(dicomMetaAll);
+            for (const [k, v] of c.meta) meta.set(k, v);
+            dicomMetaAll = meta;
+            const added = classify(c.files, meta, rawFiles);
+            outputs = [...outputs, ...added];
+            // The strength / relaxation the recompute panel needs live on the
+            // filtered-phase series, which is usually not the first one.
+            if (declaredStrength === null)
+              declaredStrength = iceDeclaredStrength(outputs, meta);
+            if (sourceRelaxation === null)
+              sourceRelaxation = iceSourceRelaxation(outputs, meta);
+            void preloadDecompressed(added, token);
+          }
+        } catch (e: unknown) {
+          // A series that will not convert must not take the rest down with it.
+          console.error(`series "${s.stem}" failed to convert:`, e);
+        }
+        converting = { done: converting.done + 1, total: converting.total };
+      }
+    } finally {
+      if (token === preloadToken) converting = null;
     }
   }
 
@@ -668,6 +754,14 @@
     <main class="center">
       <div class="view-toolbar">
         <span class="name" title={activeName}>{activeName || "—"}</span>
+        {#if converting}
+          <!-- The first series is already on screen; this is the rest arriving. -->
+          <span
+            class="converting"
+            title="Remaining DICOM series are still converting. Outputs appear in the list as they land."
+            >loading {converting.done}/{converting.total}</span
+          >
+        {/if}
         <label class="cmap">
           View
           <select bind:value={view}>
@@ -968,6 +1062,16 @@
     margin-left: 4px;
     color: #9aa4ad;
     font-size: 12px;
+  }
+  .view-toolbar .converting {
+    margin-left: 8px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: #24303a;
+    color: #9ec5e8;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   @media (max-width: 1100px) {
     .canvas-wrap {
