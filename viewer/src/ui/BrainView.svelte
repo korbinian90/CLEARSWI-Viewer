@@ -38,8 +38,10 @@
     smooth = false,
     view = "multi",
     autoscale = false,
+    showColorbar = false,
     onColormaps = undefined,
     onLocation = undefined,
+    onRange = undefined,
   }: {
     /** NIfTI File to display as the base volume (loaded output or recomputed). */
     volume: File | null;
@@ -52,8 +54,14 @@
     /** Re-window the display to a robust intensity range after each load. Set for
      *  recomputed volumes, whose range shifts with the parameters. */
     autoscale?: boolean;
+    /** Draw NiiVue's colorbar. Set for quantitative outputs, where the mapping
+     *  from colour to value is the point rather than incidental. */
+    showColorbar?: boolean;
     onColormaps?: (names: string[]) => void;
     onLocation?: (loc: PickedLocation) => void;
+    /** Reports the displayed window (cal_min/cal_max) after each load or
+     *  re-window, so the caller can caption the colorbar with real numbers. */
+    onRange?: (lo: number, hi: number) => void;
   } = $props();
 
   let canvas: HTMLCanvasElement;
@@ -92,9 +100,25 @@
       hi = s[s.length - 1];
     }
     if (!(hi > lo)) return;
-    nv.setVolume(0, { calMin: lo, calMax: hi }).catch((err: unknown) =>
-      console.error("autoscale setVolume failed:", err),
-    );
+    nv.setVolume(0, { calMin: lo, calMax: hi })
+      .then(() => onRange?.(lo, hi))
+      .catch((err: unknown) =>
+        console.error("autoscale setVolume failed:", err),
+      );
+  }
+
+  // The window NiiVue is actually displaying. Read back rather than assumed:
+  // on a plain load NiiVue derives cal_min/cal_max itself, and after
+  // autoscaleWindow() they are the percentile clip. Either way this is what the
+  // colorbar gradient spans, so it is what the caption must quote.
+  function reportRange() {
+    const v = nv?.volumes?.[0];
+    if (!v) return;
+    // cal_min / cal_max are loosely typed in this NiiVue build, so coerce
+    // rather than trust the declaration.
+    const lo = Number(v.cal_min);
+    const hi = Number(v.cal_max);
+    if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) onRange?.(lo, hi);
   }
 
   onMount(() => {
@@ -155,10 +179,25 @@
       .then(() => {
         loadedVolume = reloaded;
         if (autoscale) autoscaleWindow();
+        else reportRange();
         // Re-assert the view in case loadVolumes reset the slice type.
         applyView(view);
       })
       .catch((err: unknown) => console.error("loadVolumes failed:", err));
+  });
+
+  // NiiVue draws the colorbar itself, so the gradient always matches the active
+  // colormap -- including any the user picks from the dropdown, which a
+  // hand-rolled CSS gradient could not follow (this NiiVue build exports no
+  // colormap LUT accessor). The units caption is ours and lives in App.svelte.
+  $effect(() => {
+    const want = showColorbar;
+    if (!nv || !ready) return;
+    try {
+      nv.isColorbarVisible = want;
+    } catch {
+      /* older NiiVue without the colorbar toggle — no caption, no harm */
+    }
   });
 
   // Apply the colormap in place when it changes (no reload).

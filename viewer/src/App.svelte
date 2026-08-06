@@ -10,8 +10,11 @@
     strengthFromImageType,
     OUTPUT_CATALOG,
     OUTPUT_GROUPS,
+    unitsFor,
+    wantsColorbar,
     type ClassifiedOutput,
     type OutputKind,
+    type OutputUnits,
     type DicomMeta,
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
@@ -72,6 +75,12 @@
   let activeFile = $state<File | null>(null);
   let activeName = $state("");
   let activeDefaultColormap = $state("gray");
+  /** Units of the active output, or null when it carries none. */
+  let activeUnits = $state<OutputUnits | null>(null);
+  /** Whether the active output earns a colorbar (quantitative / field map). */
+  let activeIsQuantitative = $state(false);
+  /** [cal_min, cal_max] NiiVue is displaying, reported back by BrainView. */
+  let activeRange = $state<[number, number] | null>(null);
 
   const effectiveColormap = $derived(colormapOverride || activeDefaultColormap);
 
@@ -529,16 +538,37 @@
           ? "recomputed CLEAR-SWI mIP"
           : "recomputed CLEAR-SWI";
       activeDefaultColormap = "gray";
+      // A recomputed SWI is a derived composite with no physical unit, and the
+      // recomputed phase mask is a 0-1 weight. Neither is a measurement, so
+      // neither claims a unit.
+      activeUnits = recomputed.maskOnly
+        ? { unit: null, note: "dimensionless, 0-1" }
+        : null;
+      activeIsQuantitative = false;
       return;
     }
     const sel = resolveSelected(selectedKey);
     if (!sel) {
       activeFile = null;
+      activeUnits = null;
+      activeIsQuantitative = false;
       return;
     }
     activeFile = sel.file;
     activeName = sel.name;
     activeDefaultColormap = sel.kind?.defaultColormap ?? "gray";
+    activeUnits = unitsFor(sel.kind);
+    activeIsQuantitative = wantsColorbar(sel.kind);
+  });
+
+  // Colorbar caption. The range comes back from NiiVue (what the gradient
+  // actually spans), the unit from the catalogue.
+  const colorbarCaption = $derived.by(() => {
+    if (!activeIsQuantitative || !activeRange) return null;
+    const [lo, hi] = activeRange;
+    const u = activeUnits?.unit;
+    const span = `${formatVoxelValue(lo)} … ${formatVoxelValue(hi)}`;
+    return u ? `${span} ${u}` : span;
   });
 </script>
 
@@ -674,9 +704,22 @@
           {smooth}
           {view}
           autoscale={viewRecomputed && recomputed !== null}
+          showColorbar={activeIsQuantitative}
           onColormaps={(names) => (availableColormaps = [...names].sort())}
           onLocation={(loc) => (location = loc)}
+          onRange={(lo, hi) => (activeRange = [lo, hi])}
         />
+        {#if colorbarCaption}
+          <!-- Caption for NiiVue's colorbar. NiiVue draws the gradient and its
+               tick numbers but knows nothing about units, so the unit and the
+               scaling caveat are added here. -->
+          <div class="colorbar-caption">
+            <span class="range">{colorbarCaption}</span>
+            {#if activeUnits?.note}
+              <span class="note">{activeUnits.note}</span>
+            {/if}
+          </div>
+        {/if}
       </div>
     </main>
   </div>
@@ -687,6 +730,9 @@
       <span class="stat">
         <span class="k">value</span>
         <span class="v big">{formatVoxelValue(location.value)}</span>
+        {#if activeUnits?.unit}
+          <span class="unit">{activeUnits.unit}</span>
+        {/if}
       </span>
       <span class="stat">
         <span class="k">voxel</span>
@@ -894,6 +940,34 @@
     height: 72vh;
     min-height: 480px;
     position: relative;
+  }
+
+  /* Sits over the bottom-left of the canvas, clear of NiiVue's own colorbar
+     (which it draws along the bottom edge, right-aligned). pointer-events off so
+     it never steals a crosshair click. */
+  .colorbar-caption {
+    position: absolute;
+    left: 8px;
+    bottom: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    pointer-events: none;
+    font-size: 11px;
+    line-height: 1.35;
+    text-shadow: 0 1px 2px #000;
+  }
+  .colorbar-caption .range {
+    color: #e8e8e8;
+    font-variant-numeric: tabular-nums;
+  }
+  .colorbar-caption .note {
+    color: #9aa4ad;
+  }
+  .statusbar .unit {
+    margin-left: 4px;
+    color: #9aa4ad;
+    font-size: 12px;
   }
   @media (max-width: 1100px) {
     .canvas-wrap {

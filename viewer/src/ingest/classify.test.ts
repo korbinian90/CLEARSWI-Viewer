@@ -8,6 +8,9 @@ import {
   strengthFromImageType,
   OUTPUT_CATALOG,
   OUTPUT_GROUPS,
+  OUTPUT_UNITS,
+  unitsFor,
+  wantsColorbar,
   type DicomMeta,
 } from "./classify";
 import { named } from "../testing/fixtures";
@@ -629,5 +632,58 @@ describe("classify: plain NIfTI folders", () => {
   it("does not guess a protocol from a single file", () => {
     const byStem = classifyStems(["proto_CLEAR-SWI"]);
     expect(byStem.get("proto_CLEAR-SWI")).toBe("clearswi");
+  });
+});
+
+describe("output units", () => {
+  it("every catalogue id referenced by OUTPUT_UNITS exists", () => {
+    const ids = new Set(OUTPUT_CATALOG.map((k) => k.id));
+    for (const id of Object.keys(OUTPUT_UNITS)) {
+      expect(ids.has(id), `OUTPUT_UNITS has unknown id "${id}"`).toBe(true);
+    }
+  });
+
+  it("every output that gets a colorbar has a units entry", () => {
+    // A colorbar without a caption is the failure this guards: the user sees a
+    // gradient and no way to know what it measures.
+    for (const kind of OUTPUT_CATALOG) {
+      if (!wantsColorbar(kind)) continue;
+      expect(unitsFor(kind), `${kind.id} gets a colorbar but has no units`).not.toBeNull();
+    }
+  });
+
+  it("carries the units that were measured off real ICE exports", () => {
+    // Values verified against the per-frame PixelValueTransformationSequence of
+    // ICE DICOM and the recon stage that writes each one.
+    expect(unitsFor(matchKind("x_romeo_b0"))?.unit).toBe("Hz");
+    expect(unitsFor(matchKind("x_r2star"))?.unit).toBe("1/s");
+    expect(unitsFor(matchKind("x_t2star"))?.unit).toBe("ms");
+    expect(unitsFor(matchKind("x_romeo_p"))?.unit).toBe("rad");
+  });
+
+  it("refuses to call the non-radian phase exports radians", () => {
+    // The recon writes slope 2 / intercept -4096 for these: +/-4096
+    // representing +/-pi. Labelling them "rad" would be wrong by 4096/pi.
+    for (const stem of ["x_aspire_p", "x_uncorrected_phase"]) {
+      const u = unitsFor(matchKind(stem));
+      expect(u?.unit).toBeNull();
+      expect(u?.note).toMatch(/±4096/);
+    }
+  });
+
+  it("flags the Laplacian export as voxel-count scaled rather than radians", () => {
+    // The exported values land near Romeo_P's +/-31.4 rad only after dividing
+    // by nx*ny*nz.
+    const u = unitsFor(matchKind("x_laplacianunwrapped"));
+    expect(u?.unit).toBeNull();
+    expect(u?.note).toMatch(/voxel count/);
+  });
+
+  it("does not invent units for magnitude-style outputs", () => {
+    for (const stem of ["x_clear_swi_mag", "x_echocombined"]) {
+      const k = matchKind(stem);
+      if (!k) continue;
+      expect(unitsFor(k)?.unit ?? null).toBeNull();
+    }
   });
 });

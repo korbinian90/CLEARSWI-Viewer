@@ -991,3 +991,92 @@ export function classify(
     return { file, stem, kind };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Units
+// ---------------------------------------------------------------------------
+// What the voxel values MEAN once `scl_slope`/`scl_inter` have been applied.
+//
+// Every entry below was read off real ICE exports (the per-frame
+// PixelValueTransformationSequence of the DICOM, which is where ICE puts the
+// rescale -- NOT the shared functional group) and cross-checked against the
+// recon stage that writes it. `RescaleType` is `US` (unspecified) on every series,
+// so DICOM itself declares no units and this table is the only place that knows.
+//
+// The honest default is `null`: many ICE outputs are display codes on 0-4095
+// with `RescaleSlope = 1`, and calling those "a.u." in a colorbar is more
+// informative than inventing a unit. A `note` is shown under the colorbar when
+// the scaling carries a caveat worth stating at the point of use.
+export interface OutputUnits {
+  /** Unit symbol for the colorbar caption, or null when the values carry no
+   *  physical unit. */
+  unit: string | null;
+  /** One-line caveat about the scaling, shown under the colorbar. */
+  note?: string;
+}
+
+export const OUTPUT_UNITS: Record<string, OutputUnits> = {
+  // --- genuinely physical -------------------------------------------------
+  // slope 1000/4096, intercept -500: raw 0-4095 spans exactly +/- the B0 range setting.
+  romeo_b0: { unit: "Hz", note: "full scale is ± the B0 range setting, ±500 Hz by default" },
+  // The recon sets RescaleSlope = 1/10 and documents "original value in Hz",
+  // i.e. a rate in s^-1.
+  r2star: { unit: "1/s" },
+  // The recon sets RescaleSlope = 1000/2e4, "value in s, times 1000 -> ms".
+  t2star: { unit: "ms" },
+  // slope 2pi/4096*... -> measured slope 0.0153398, intercept -31.4159 = -10*pi.
+  romeo_p: { unit: "rad" },
+
+  // --- dimensionless, but genuinely normalised ----------------------------
+  // All four carry RescaleSlope = 1/4095, so they arrive as true 0-1 fractions.
+  voxelquality: { unit: null, note: "dimensionless, 0-1" },
+  clearswi_relaxation_weight: { unit: null, note: "dimensionless, 0-1" },
+  weight_vq: { unit: null, note: "dimensionless, 0-1" },
+  weight_keepdark: { unit: null, note: "dimensionless, 0-1" },
+  phase_trust_weight: { unit: null, note: "dimensionless, 0-1" },
+  romeo_mask: { unit: null, note: "binary 0/1" },
+  romeo_estimator_mask: { unit: null, note: "binary 0/1" },
+  voxelquality_mask: { unit: null, note: "binary 0/1" },
+  phase_brain_mask: { unit: null, note: "binary 0/1" },
+
+  // --- phase that is NOT in radians ---------------------------------------
+  // The recon writes RescaleSlope = 2, RescaleIntercept = -4096 for these,
+  // so the scaled value spans +/-4096 representing +/-pi. Multiply by pi/4096 for
+  // radians. Deliberately not labelled "rad": that would be wrong by 4096/pi.
+  combined_phase: { unit: null, note: "Siemens phase codes: ±4096 ≙ ±π rad" },
+  product_phase: { unit: null, note: "Siemens phase codes: ±4096 ≙ ±π rad" },
+  uncorrected_phase: { unit: null, note: "Siemens phase codes: ±4096 ≙ ±π rad" },
+
+  // --- voxel-count scaling ---------------------------------------------------
+  // The exported values are the true radians multiplied by the voxel count
+  // (nx*ny*nz).
+  laplacian: {
+    unit: null,
+    note: "scaled by the voxel count — divide by nx·ny·nz for rad",
+  },
+
+  // --- adaptive or relative scalings --------------------------------------
+  // RescaleSlope is set per volume from the data, so the numbers are comparable
+  // within one volume and not across volumes.
+  clearswi_filtered_phase: { unit: null, note: "per-volume adaptive scaling" },
+  sensitivity: { unit: null, note: "relative gain, normalised per volume" },
+  sensitivity_corrected_mag: { unit: null, note: "normalised per volume" },
+
+  // --- display codes -------------------------------------------------------
+  // RescaleSlope = 1, so these arrive as the raw 0-4095 display range.
+  m0: { unit: null, note: "display codes 0-4095 (ICE exports M0 with no rescale)" },
+  qmetric: { unit: null, note: "display codes 0-4095" },
+  clearswi_phasemask: { unit: null, note: "display codes 0-4095 (divide by 4095 for 0-1)" },
+};
+
+/** Units for a classified output, or null when the catalogue has no entry. */
+export function unitsFor(kind: OutputKind | null | undefined): OutputUnits | null {
+  if (!kind) return null;
+  return OUTPUT_UNITS[kind.id] ?? null;
+}
+
+/** Whether an output is quantitative enough to deserve a colorbar. */
+export function wantsColorbar(kind: OutputKind | null | undefined): boolean {
+  if (!kind) return false;
+  return kind.role === "quantitative" || kind.role === "fieldmap";
+}
