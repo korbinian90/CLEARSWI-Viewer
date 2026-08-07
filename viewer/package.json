@@ -1,6 +1,6 @@
 {
   "name": "clearswi-viewer",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Single-file HTML viewer for CLEAR-SWI ICE pipeline outputs",
   "type": "module",

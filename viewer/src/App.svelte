@@ -539,6 +539,15 @@
   // freezes the UI. The worker is reused while the folder is loaded.
   $effect(() => {
     if (!viewRecomputed || worker) return;
+    // Wait for the staged DICOM conversion to finish first. The worker is built
+    // ONCE from whatever inputs exist at that moment and never re-evaluates, so
+    // starting it mid-conversion silently locks in the inputs that happened to
+    // have landed: the coil-sensitivity field, EchoCombined and
+    // sensitivity_corrected_mag are usually not in the first series, so they
+    // arrive as undefined, hasField stays false and the sensitivity-correction
+    // checkbox never appears. Before the staged conversion this could not happen,
+    // because the whole folder was converted before anything rendered.
+    if (converting) return;
     const magItem = magInputItem;
     const phaseItem = phaseInputItem;
     if (!magItem || !phaseItem) return;
@@ -725,7 +734,14 @@
           onclick={() => (openPanel = "recompute")}
         >
           <span class="chevron">▾</span> Recompute SWI
-          {#if preparing}<span class="busy">preparing…</span>
+          {#if converting}
+            <!-- The recompute waits for every series, not just the displayed
+                 one: its inputs are built once and cannot pick up a late
+                 arrival. Say so rather than looking stalled. -->
+            <span class="busy"
+              >waiting for outputs… {converting.done}/{converting.total}</span
+            >
+          {:else if preparing}<span class="busy">preparing…</span>
           {:else if computing}<span class="busy">computing…</span>{/if}
         </button>
         {#if openPanel === "recompute"}
