@@ -687,3 +687,33 @@ describe("output units", () => {
     }
   });
 });
+
+describe("scanner-export SeriesDescriptions (dcm2niix -f %d)", () => {
+  // Real descriptions from a 3_3_3 PNAC scanner export. dcm2niix names outputs by
+  // SeriesDescription, so these are the stems the classifier actually sees.
+  const cases: Array<[string, string]> = [
+    ["clearswi_gre_3_3_3_CLEAR-SWI", "clearswi"],
+    ["clearswi_gre_3_3_3_EchoCombined", "echo_combined"],
+    ["clearswi_gre_3_3_3_sensitivity_field", "sensitivity"],
+    ["clearswi_gre_3_3_3_sensitivity_corrected_mag", "sensitivity_corrected_mag"],
+    ["clearswi_gre_3_3_3_CLEAR-SWI_filtered_phase", "clearswi_filtered_phase"],
+    ["clearswi_gre_3_3_3_Romeo_VoxelQuality", "voxelquality"],
+    ["clearswi_gre_3_3_3_Aspire_M", "combined_mag"],
+  ];
+  for (const [stem, id] of cases) {
+    it(`${stem} -> ${id}`, () => {
+      expect(matchKind(stem)?.id).toBe(id);
+    });
+  }
+
+  it("keeps the inputs the sensitivity-correction checkbox depends on distinct", () => {
+    // The checkbox appears only when a field is recoverable: either the exported
+    // _sensitivity_field, or the EchoCombined + sensitivity_corrected_mag pair.
+    // "sensitivity_corrected_mag" also CONTAINS "sensitivity", so a leftmost match
+    // would collapse the two and lose the pair.
+    expect(matchKind("x_sensitivity_field")?.id).toBe("sensitivity");
+    expect(matchKind("x_sensitivity_corrected_mag")?.id).toBe(
+      "sensitivity_corrected_mag",
+    );
+  });
+});
