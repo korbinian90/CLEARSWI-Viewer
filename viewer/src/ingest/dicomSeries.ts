@@ -18,8 +18,9 @@
 import { matchKind, type OutputKind } from "./classify";
 
 export interface DicomSeries {
-  /** SeriesDescription as it appears in the filename, shared by every file of
-   *  the series (all echoes, all slices). This is the series identity. */
+  /** Human-readable series identity: the SeriesDescription, from whichever of
+   *  the two layouts the folder uses. Shared by every file of the series (all
+   *  echoes, all slices). */
   stem: string;
   files: File[];
   /** Catalogue match from the name alone. Refined from the DICOM header after
@@ -36,18 +37,56 @@ export function dicomSeriesStem(name: string): string {
     .replace(/_\d+$/, "");
 }
 
+/** Directory part of a picked file's path, "" when the pick was flat. */
+function dirOf(file: File): string {
+  const rel = (file as File & { webkitRelativePath?: string })
+    .webkitRelativePath;
+  const path = rel && rel.length > 0 ? rel : file.name;
+  const cut = path.lastIndexOf("/");
+  return cut < 0 ? "" : path.slice(0, cut);
+}
+
 /**
- * Group DICOM files into series by filename. Insertion order is preserved so a
- * folder that is already in a sensible order stays that way.
+ * Series identity for one file. TWO layouts have to work, and they put the
+ * SeriesDescription in different places:
+ *
+ *   offline recon   flat folder, `EnhancedMRImage_<SeriesDescription>_NNNNN.dcm`
+ *                    -> the FILENAME is the identity.
+ *   scanner export   one folder per series, `<SeriesDescription>_<n>_MR/1.dcm`
+ *                    -> the FOLDER is the identity and the filename is just an
+ *                       index carrying nothing.
+ *
+ * Keying on the filename alone broke the second case badly: every series'
+ * `1.dcm` grouped together, so each series got split across as many conversion
+ * calls as it had slices and each call saw one slice of many series.
+ *
+ * So: a purely numeric (or empty) stem means the filename has no identity in it,
+ * and the containing folder is used instead.
+ */
+function seriesIdentity(file: File): { key: string; label: string } {
+  const dir = dirOf(file);
+  const stem = dicomSeriesStem(file.name);
+  if (/^\d*$/.test(stem)) {
+    const leaf = dir.slice(dir.lastIndexOf("/") + 1);
+    return { key: dir || stem, label: leaf || stem };
+  }
+  // Flat layout: include the directory so two folders holding identically named
+  // series stay separate.
+  return { key: dir ? `${dir}/${stem}` : stem, label: stem };
+}
+
+/**
+ * Group DICOM files into series without reading any headers. Insertion order is
+ * preserved so a folder that is already in a sensible order stays that way.
  */
 export function groupDicomSeries(files: File[]): DicomSeries[] {
   const bySeries = new Map<string, DicomSeries>();
   for (const file of files) {
-    const stem = dicomSeriesStem(file.name);
-    let s = bySeries.get(stem);
+    const { key, label } = seriesIdentity(file);
+    let s = bySeries.get(key);
     if (!s) {
-      s = { stem, files: [], kind: matchKind(stem) };
-      bySeries.set(stem, s);
+      s = { stem: label, files: [], kind: matchKind(label) };
+      bySeries.set(key, s);
     }
     s.files.push(file);
   }

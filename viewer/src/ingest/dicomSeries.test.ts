@@ -92,3 +92,58 @@ describe("orderForDisplay", () => {
     expect(orderForDisplay(one)).toEqual(one);
   });
 });
+
+// A SCANNER export, not an offline recon run: one folder per series, files inside
+// named by index only. Modelled on a scanner export of clearswi_3_3_3_PNAC,
+// which failed to load when grouping keyed on the filename alone.
+function scannerFile(seriesDir: string, index: number): File {
+  const f = new File([new Uint8Array(0)], `${index}.dcm`);
+  Object.defineProperty(f, "webkitRelativePath", {
+    value: `clearswi_3_3_3_PNAC/p_clearswi_x/ANON_Head_x/${seriesDir}/${index}.dcm`,
+  });
+  return f;
+}
+
+describe("scanner export layout (folder-per-series)", () => {
+  const SERIES = [
+    "clearswi_gre_3_3_3_CLEAR-SWI_29_MR",
+    "clearswi_gre_3_3_3_Aspire_M_30_MR",
+    "clearswi_gre_3_3_3_Romeo_B0_23_MR",
+  ];
+  const files = SERIES.flatMap((s) => [1, 2, 3].map((i) => scannerFile(s, i)));
+
+  it("groups by FOLDER, not by the index filename", () => {
+    const series = groupDicomSeries(files);
+    expect(series).toHaveLength(3);
+    for (const s of series) expect(s.files).toHaveLength(3);
+  });
+
+  it("does not merge different series that share a filename", () => {
+    // Every series has a 1.dcm. Keying on the filename put all of them in one
+    // group and split each real series across three conversion calls.
+    const series = groupDicomSeries(files);
+    expect(series.map((s) => s.stem).sort()).toEqual([...SERIES].sort());
+  });
+
+  it("classifies from the folder name so CLEAR-SWI still leads", () => {
+    const ordered = orderForDisplay(groupDicomSeries(files));
+    expect(ordered[0].kind?.id).toBe("clearswi");
+  });
+
+  it("keeps two folders with the same series name separate", () => {
+    const a = scannerFile("run_a/CLEAR-SWI_1_MR", 1);
+    const b = scannerFile("run_b/CLEAR-SWI_1_MR", 1);
+    expect(groupDicomSeries([a, b])).toHaveLength(2);
+  });
+
+  it("still handles the flat offline-recon layout", () => {
+    // Regression guard: the fix must not break the layout it was written for.
+    const flat = groupDicomSeries([
+      named(`EnhancedMRImage_${P}_CLEAR-SWI_00003.dcm`),
+      named(`EnhancedMRImage_${P}_Aspire_M_00001.dcm`),
+      named(`EnhancedMRImage_${P}_Aspire_M_00004.dcm`),
+    ]);
+    expect(flat).toHaveLength(2);
+    expect(orderForDisplay(flat)[0].kind?.id).toBe("clearswi");
+  });
+});
