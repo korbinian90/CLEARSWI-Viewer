@@ -1864,6 +1864,8 @@ export class SwiPipeline {
   private readonly phase: Volume4D;
   /** Per-voxel sensitivity-correction multiplier (length nxyz), or null. */
   private readonly sensFactor: Float32Array | null;
+  /** The recon's OWN echo-combined magnitude (`_EchoCombined`), when exported. */
+  private readonly echoCombined: Float32Array | null;
   /** The exported production set + the resolved scale, when the folder carried
    *  enough of it. Null means the exploratory path is the only one available. */
   readonly production: ProductionVolumes | null;
@@ -1881,6 +1883,7 @@ export class SwiPipeline {
     phase: Volume4D,
     sensFactor: Float32Array | null = null,
     production: ProductionVolumes | null = null,
+    echoCombined: Float32Array | null = null,
   ) {
     if (
       mag.dims[0] !== phase.dims[0] ||
@@ -1897,6 +1900,10 @@ export class SwiPipeline {
     this.sensFactor =
       sensFactor && sensFactor.length >= mag.nxyz ? sensFactor : null;
     this.hasField = this.sensFactor !== null;
+    this.echoCombined =
+      echoCombined && echoCombined.length >= mag.nxyz
+        ? echoCombined.subarray(0, mag.nxyz)
+        : null;
     this.dims = [mag.dims[0], mag.dims[1], mag.dims[2]];
     this.nt = mag.dims[3];
 
@@ -1924,21 +1931,46 @@ export class SwiPipeline {
     return p.correctSensitivity ? this.sensFactor : null;
   }
 
+  /**
+   * True when the recon's own echo combination can be used instead of redoing
+   * it here.
+   *
+   * `_EchoCombined` IS the recon's sum-of-squares over echoes, so on the default
+   * SNR setting recomputing it from the per-echo magnitude is strictly worse:
+   * `_EchoCombined x field` reproduces ICE's `_sensitivity_corrected_mag` to
+   * the export's own 12-bit quantisation, while RSS(per-echo) x field does not,
+   * and is not even on the same scale as `_EchoCombined`.
+   *
+   * Any OTHER combine mode is by definition a deviation from what the recon did,
+   * so those recompute from the per-echo data as before - which is exactly what
+   * makes the control meaningful.
+   */
+  private usingReconCombine(p: SwiParams): boolean {
+    return p.magCombine === "SNR" && this.echoCombined !== null;
+  }
+
   /** Cache key for everything that feeds the combined magnitude. */
   private magKey(p: SwiParams): string {
     const sens = this.activeSens(p) ? "c" : "u";
-    return `${p.magCombine}:${p.echoIndex}:${sens}`;
+    const base = this.usingReconCombine(p) ? "recon" : `${p.magCombine}:${p.echoIndex}`;
+    return `${base}:${sens}`;
   }
 
   private combinedMag(p: SwiParams): Float32Array {
     const key = this.magKey(p);
     if (this.magCache && this.magCache.key === key) return this.magCache.data;
-    const data = combineEchoes(
-      this.mag,
-      p.magCombine,
-      p.echoIndex,
-      this.activeSens(p),
-    );
+    const sens = this.activeSens(p);
+    let data: Float32Array;
+    if (this.usingReconCombine(p)) {
+      // The recon's own echo combination, corrected here rather than re-derived.
+      const src = this.echoCombined as Float32Array;
+      data = new Float32Array(src.length);
+      for (let i = 0; i < src.length; i++) {
+        data[i] = sens ? src[i] * sens[i] : src[i];
+      }
+    } else {
+      data = combineEchoes(this.mag, p.magCombine, p.echoIndex, sens);
+    }
     this.magCache = { key, data };
     return data;
   }

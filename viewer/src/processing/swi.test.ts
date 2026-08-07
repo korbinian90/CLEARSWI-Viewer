@@ -527,3 +527,66 @@ describe("SwiPipeline", () => {
     }
   });
 });
+
+describe("the recon's own echo combination", () => {
+  // _EchoCombined IS the recon's sum-of-squares over echoes. On the default SNR
+  // setting the viewer must use it rather than redo it: _EchoCombined x field
+  // reproduces ICE's _sensitivity_corrected_mag, while RSS(per-echo) x field
+  // does not and is not even on the same scale.
+  const N = 4;
+  const NXYZ = N * N * N;
+  const dims = [N, N, N, 2] as [number, number, number, number];
+  const mk = (fill: (s: number, e: number) => number) => {
+    const d = new Float32Array(NXYZ * 2);
+    for (let e = 0; e < 2; e++)
+      for (let s = 0; s < NXYZ; s++) d[e * NXYZ + s] = fill(s, e);
+    return { data: d, dims, nxyz: NXYZ };
+  };
+  const mag = mk((s, e) => (s + 1) * (e + 1));
+  const phase = mk((s) => Math.sin(s * 0.4) * 2);
+  const echoCombined = new Float32Array(NXYZ).fill(100);
+
+  const flat = (over: Partial<SwiParams> = {}): SwiParams => ({
+    magCombine: "SNR",
+    echoIndex: 0,
+    softplus: false,
+    phaseStrength: 0,
+    phaseType: "tanh",
+    mipSlices: 8,
+    correctSensitivity: false,
+    relaxation: "off",
+    relaxMethod: "ice",
+    shellStrength: 1,
+    shellSizeMm: 6,
+    magnitudeGate: true,
+    ...over,
+  });
+
+  it("uses _EchoCombined verbatim on the default SNR setting", () => {
+    const p = new SwiPipeline(mag, phase, null, null, echoCombined);
+    const out = p.computeSwi(flat());
+    for (let i = 0; i < 8; i++) expect(out[i]).toBeCloseTo(100, 4);
+  });
+
+  it("still applies the sensitivity correction to it", () => {
+    // ICE's corrected magnitude is _EchoCombined / field, so the factor must
+    // still multiply through - it is the correction, not a second combination.
+    const factor = new Float32Array(NXYZ).fill(2);
+    const p = new SwiPipeline(mag, phase, factor, null, echoCombined);
+    const out = p.computeSwi(flat({ correctSensitivity: true }));
+    for (let i = 0; i < 8; i++) expect(out[i]).toBeCloseTo(200, 4);
+  });
+
+  it("recomputes from the echoes for any other combine mode", () => {
+    // Anything but SNR is a deliberate deviation from what the recon did.
+    const p = new SwiPipeline(mag, phase, null, null, echoCombined);
+    const avg = p.computeSwi(flat({ magCombine: "average" }));
+    expect(avg[0]).not.toBeCloseTo(100, 4);
+  });
+
+  it("falls back to recombining when _EchoCombined was not exported", () => {
+    const p = new SwiPipeline(mag, phase);
+    const out = p.computeSwi(flat());
+    expect(out[0]).not.toBeCloseTo(100, 4);
+  });
+});

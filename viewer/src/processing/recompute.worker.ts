@@ -242,7 +242,7 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         convention: msg.convention ?? "ice",
       };
 
-      pipeline = new SwiPipeline(mag, phase, sensFactor, production);
+      pipeline = new SwiPipeline(mag, phase, sensFactor, production, echoCombined);
       ctx.postMessage({
         type: "ready",
         nt: pipeline.nt,
