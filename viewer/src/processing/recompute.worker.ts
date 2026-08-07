@@ -142,29 +142,52 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
           );
         }
       }
-      if (!sensFactor && msg.echoCombinedFile && msg.correctedMagFile) {
+      // The recon's OWN combined, sensitivity-corrected magnitude. Parsed
+      // independently of the factor path because it is valuable on its own: it
+      // is the magnitude ICE fed its SWI, so using it verbatim needs no
+      // assumption that the per-echo magnitude shares its lineage.
+      // subarray guards against a stray 4th dimension (use the first volume).
+      let exportedMag: Float32Array | null = null;
+      if (msg.correctedMagFile) {
         try {
-          const [ec, cm] = await Promise.all([
-            parseNifti(msg.echoCombinedFile),
-            parseNifti(msg.correctedMagFile),
-          ]);
-          if (ec.nxyz === mag.nxyz && cm.nxyz === mag.nxyz) {
-            // subarray guards against a stray 4th dimension (use first volume).
-            sensFactor = sensitivityFactor(
-              ec.data.subarray(0, mag.nxyz),
-              cm.data.subarray(0, mag.nxyz),
-            );
-            sanityCheckRss(mag, ec.data.subarray(0, mag.nxyz));
+          const cm = await parseNifti(msg.correctedMagFile);
+          if (cm.nxyz === mag.nxyz) {
+            exportedMag = cm.data.subarray(0, mag.nxyz);
           } else {
             console.warn(
-              "sensitivity correction: echo-combined / corrected magnitude " +
-                "dimensions do not match the 4D magnitude; skipping correction",
+              "corrected magnitude: dimensions do not match the 4D magnitude; " +
+                "falling back to combining the per-echo magnitude",
             );
           }
         } catch (e) {
           console.warn(
-            "sensitivity correction: could not parse the source magnitudes; " +
-              "skipping correction",
+            "corrected magnitude: could not parse it; falling back to " +
+              "combining the per-echo magnitude",
+            e,
+          );
+        }
+      }
+      if (!sensFactor && msg.echoCombinedFile && exportedMag) {
+        try {
+          const ec = await parseNifti(msg.echoCombinedFile);
+          if (ec.nxyz === mag.nxyz) {
+            sensFactor = sensitivityFactor(
+              ec.data.subarray(0, mag.nxyz),
+              exportedMag,
+            );
+            // Warns when these two are not a matched pair - exactly the PNAC
+            // case the exported path exists to sidestep.
+            sanityCheckRss(mag, ec.data.subarray(0, mag.nxyz));
+          } else {
+            console.warn(
+              "sensitivity correction: echo-combined dimensions do not match " +
+                "the 4D magnitude; skipping correction",
+            );
+          }
+        } catch (e) {
+          console.warn(
+            "sensitivity correction: could not parse the echo-combined " +
+              "magnitude; skipping correction",
             e,
           );
         }
@@ -213,11 +236,12 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         convention: msg.convention ?? "ice",
       };
 
-      pipeline = new SwiPipeline(mag, phase, sensFactor, production);
+      pipeline = new SwiPipeline(mag, phase, sensFactor, production, exportedMag);
       ctx.postMessage({
         type: "ready",
         nt: pipeline.nt,
         hasField: pipeline.hasField,
+        hasExportedMag: pipeline.hasExportedMag,
         hasProduction: pipeline.hasProduction,
         production: pipeline.productionStatus,
       });

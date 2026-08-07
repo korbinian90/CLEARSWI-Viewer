@@ -129,6 +129,8 @@
   // True once the worker has recovered a sensitivity field from the
   // echo-combined + sensitivity-corrected magnitude pair.
   let workerHasField = $state(false);
+  /** True once the recon's own corrected magnitude is loaded and usable. */
+  let workerHasExportedMag = $state(false);
   // The resolved production state (tanh scale, where it came from, whether the
   // relaxation weight is present and does anything), reported by the worker on
   // "ready" so the panel can state it rather than let the user assume.
@@ -174,6 +176,7 @@
     workerReady = false;
     workerNt = 0;
     workerHasField = false;
+    workerHasExportedMag = false;
     workerProduction = null;
   }
 
@@ -182,6 +185,7 @@
     if (m.type === "ready") {
       workerNt = m.nt;
       workerHasField = !!m.hasField;
+      workerHasExportedMag = !!m.hasExportedMag;
       workerProduction = m.production ?? null;
       // Open on the strength the recon actually ran with, so the first thing
       // shown is what the scanner produced and the slider moves away from it
@@ -600,6 +604,7 @@
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
       correctSensitivity: params.correctSensitivity,
+      magSource: params.magSource,
       relaxation: params.relaxation,
       relaxMethod: params.relaxMethod,
       shellStrength: params.shellStrength,
@@ -754,6 +759,7 @@
               phaseLabel={phaseInputItem?.kind?.label ?? null}
               {phaseIsFiltered}
               sensitivityAvailable={workerHasField}
+              exportedMagAvailable={workerHasExportedMag}
               production={workerProduction}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
