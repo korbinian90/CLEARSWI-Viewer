@@ -19,7 +19,6 @@
     phaseLabel,
     phaseIsFiltered = false,
     sensitivityAvailable = false,
-    exportedMagAvailable = false,
     production = null,
     canSave = false,
     onSave,
@@ -42,9 +41,6 @@
     /** True once a coil-sensitivity field has been recovered (enables the
      *  sensitivity-correction toggle). */
     sensitivityAvailable?: boolean;
-    /** True when the recon exported its own combined, sensitivity-corrected
-     *  magnitude, so it can be used verbatim instead of rebuilt from echoes. */
-    exportedMagAvailable?: boolean;
     /** Resolved production state: the recon's own tanh scale and whether the
      *  soft-relaxation weight was exported. Null when the folder carried too
      *  little of it, in which case the scale is estimated from the magnitude
@@ -216,12 +212,6 @@
   // pipeline build has finished.
   const controlsDisabled = $derived(preparing);
 
-  /** The magnitude is the recon's own, so the echo-combination controls and the
-   *  sensitivity checkbox describe a step that is already baked in. */
-  const usingExportedMag = $derived(
-    exportedMagAvailable && params.magSource === "exported",
-  );
-
   const MAG_COMBINE: { value: MagCombine; label: string }[] = [
     { value: "SNR", label: "SNR (RSS)" },
     { value: "average", label: "Average" },
@@ -264,55 +254,32 @@
 
     <fieldset disabled={controlsDisabled}>
       <legend>Magnitude</legend>
-      {#if exportedMagAvailable}
-        <label
-          class="ctl"
-          title="Where the combined, sensitivity-corrected magnitude comes from. The recon's own _sensitivity_corrected_mag is what ICE fed its SWI, so using it verbatim reproduces the shipped image. Rebuilding it from the per-echo magnitude assumes the two share a lineage, which is not true under PNAC."
-        >
-          Source
-          <select bind:value={params.magSource}>
-            <option value="exported">recon's corrected magnitude</option>
-            <option value="echoes">recombine per echo</option>
-          </select>
-        </label>
-      {/if}
-      {#if usingExportedMag}
-        <p class="subhint">
-          Using the recon's own <code>_sensitivity_corrected_mag</code>, so the
-          magnitude matches the shipped CLEAR-SWI exactly. Echo combination and
-          the sensitivity correction are already baked into it and do not apply.
-          Switch to <em>recombine per echo</em> to drive them - reliable only
-          when the per-echo magnitude and <code>_EchoCombined</code> are a
-          matched pair.
-        </p>
-      {:else}
+      <label class="ctl">
+        Combine
+        <select bind:value={params.magCombine}>
+          {#each MAG_COMBINE as o}
+            <option value={o.value}>{o.label}</option>
+          {/each}
+        </select>
+      </label>
+      {#if params.magCombine === "echo"}
         <label class="ctl">
-          Combine
-          <select bind:value={params.magCombine}>
-            {#each MAG_COMBINE as o}
-              <option value={o.value}>{o.label}</option>
+          Echo #
+          <select bind:value={params.echoIndex}>
+            {#each Array.from({ length: nt }, (_, i) => i) as i}
+              <option value={i}>{i + 1}</option>
             {/each}
           </select>
         </label>
-        {#if params.magCombine === "echo"}
-          <label class="ctl">
-            Echo #
-            <select bind:value={params.echoIndex}>
-              {#each Array.from({ length: nt }, (_, i) => i) as i}
-                <option value={i}>{i + 1}</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
-        {#if sensitivityAvailable}
-          <label
-            class="ctl checkbox"
-            title="Divide each echo by the coil-sensitivity field recovered from _EchoCombined / _sensitivity_corrected_mag before combining, reproducing the recon's correction."
-          >
-            <input type="checkbox" bind:checked={params.correctSensitivity} />
-            sensitivity correction
-          </label>
-        {/if}
+      {/if}
+      {#if sensitivityAvailable}
+        <label
+          class="ctl checkbox"
+          title="Divide each echo by the recon's coil-sensitivity field before combining. The per-echo magnitude the field belongs to is chosen automatically at load time."
+        >
+          <input type="checkbox" bind:checked={params.correctSensitivity} />
+          sensitivity correction
+        </label>
       {/if}
       <label class="ctl checkbox">
         <input type="checkbox" bind:checked={params.softplus} />

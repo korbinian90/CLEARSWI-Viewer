@@ -60,6 +60,9 @@ interface InitMsg {
    *  pair below, which only recovers the same field while both of its inputs
    *  descend from the same magnitude (not true under PNAC). */
   sensitivityFieldFile?: File;
+  /** Additional per-echo magnitudes to fall back to when the preferred one
+   *  turns out to be a different lineage from _EchoCombined. */
+  altMagFiles?: File[];
   /** Optional pair for the recovered sensitivity correction. */
   echoCombinedFile?: File;
   correctedMagFile?: File;
@@ -111,10 +114,35 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
   const msg = e.data;
   try {
     if (msg.type === "init") {
-      const [mag, phase] = await Promise.all([
+      const [preferredMag, phase] = await Promise.all([
         parseNifti(msg.magFile),
         parseNifti(msg.phaseFile),
       ]);
+
+      // _EchoCombined is parsed once: it is both the reference the magnitude
+      // choice is made against and half of the recovered-factor pair.
+      let echoCombined: Float32Array | null = null;
+      if (msg.echoCombinedFile) {
+        try {
+          const ec = await parseNifti(msg.echoCombinedFile);
+          if (ec.nxyz === preferredMag.nxyz) {
+            echoCombined = ec.data.subarray(0, preferredMag.nxyz);
+          } else {
+            console.warn(
+              "echo-combined magnitude: dimensions do not match the 4D " +
+                "magnitude; ignoring it",
+            );
+          }
+        } catch (e) {
+          console.warn("echo-combined magnitude: could not parse it", e);
+        }
+      }
+
+      const mag = await pickMagnitude(
+        preferredMag,
+        msg.altMagFiles ?? [],
+        echoCombined,
+      );
       geom = mag;
 
       // The sensitivity correction, from the recon's own field when it exports
@@ -167,30 +195,8 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
           );
         }
       }
-      if (!sensFactor && msg.echoCombinedFile && exportedMag) {
-        try {
-          const ec = await parseNifti(msg.echoCombinedFile);
-          if (ec.nxyz === mag.nxyz) {
-            sensFactor = sensitivityFactor(
-              ec.data.subarray(0, mag.nxyz),
-              exportedMag,
-            );
-            // Warns when these two are not a matched pair - exactly the PNAC
-            // case the exported path exists to sidestep.
-            sanityCheckRss(mag, ec.data.subarray(0, mag.nxyz));
-          } else {
-            console.warn(
-              "sensitivity correction: echo-combined dimensions do not match " +
-                "the 4D magnitude; skipping correction",
-            );
-          }
-        } catch (e) {
-          console.warn(
-            "sensitivity correction: could not parse the echo-combined " +
-              "magnitude; skipping correction",
-            e,
-          );
-        }
+      if (!sensFactor && echoCombined && exportedMag) {
+        sensFactor = sensitivityFactor(echoCombined, exportedMag);
       }
 
       // The production set. The phase file IS the pre-tanh field when it is the
@@ -236,12 +242,11 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
         convention: msg.convention ?? "ice",
       };
 
-      pipeline = new SwiPipeline(mag, phase, sensFactor, production, exportedMag);
+      pipeline = new SwiPipeline(mag, phase, sensFactor, production);
       ctx.postMessage({
         type: "ready",
         nt: pipeline.nt,
         hasField: pipeline.hasField,
-        hasExportedMag: pipeline.hasExportedMag,
         hasProduction: pipeline.hasProduction,
         production: pipeline.productionStatus,
       });
@@ -283,7 +288,76 @@ ctx.onmessage = async (e: MessageEvent<InMsg>) => {
  * spread means the inputs are not the matching pair and the recovered field is
  * suspect. Logged to the console only - never fatal.
  */
-function sanityCheckRss(mag: NiftiVolume, echoCombined: Float32Array): void {
+/** Lineage-match threshold. RSS(per-echo magnitude) / _EchoCombined is a near
+ *  constant when the two descend from the same magnitude; it is not when they
+ *  straddle PreScanNormalize. */
+const LINEAGE_COV_LIMIT = 0.05;
+
+/**
+ * Choose the per-echo magnitude the sensitivity field actually belongs to.
+ *
+ * The caller's preferred candidate wins whenever it is a plausible match, so an
+ * ASPIRE folder keeps using _Aspire_M exactly as before. It is only displaced
+ * when its ratio to _EchoCombined is not constant, which means the two are
+ * different lineages and any correction derived from that pair would be
+ * meaningless - the PNAC case, where _Aspire_M sits upstream of
+ * PreScanNormalize and the field is computed downstream of it.
+ *
+ * Deliberately automatic: the user cannot be expected to know which of their
+ * magnitudes shares a lineage with a field they never see. With no
+ * _EchoCombined to measure against there is nothing to decide on, so the
+ * preferred candidate stands.
+ */
+async function pickMagnitude(
+  preferred: NiftiVolume,
+  alternatives: File[],
+  echoCombined: Float32Array | null,
+): Promise<NiftiVolume> {
+  if (!echoCombined || alternatives.length === 0) return preferred;
+
+  const preferredCoV = lineageCoV(preferred, echoCombined);
+  if (!Number.isFinite(preferredCoV) || preferredCoV <= LINEAGE_COV_LIMIT) {
+    console.info(
+      `magnitude: using the preferred per-echo magnitude ` +
+        `(RSS/_EchoCombined CoV ${(preferredCoV * 100).toFixed(1)}%).`,
+    );
+    return preferred;
+  }
+
+  let best = preferred;
+  let bestCoV = preferredCoV;
+  for (const file of alternatives) {
+    try {
+      const cand = await parseNifti(file);
+      if (cand.nxyz !== preferred.nxyz) continue;
+      const cov = lineageCoV(cand, echoCombined);
+      if (Number.isFinite(cov) && cov < bestCoV) {
+        best = cand;
+        bestCoV = cov;
+      }
+    } catch (e) {
+      console.warn(`magnitude: could not parse the alternative ${file.name}`, e);
+    }
+  }
+
+  if (best !== preferred) {
+    console.info(
+      `magnitude: switched to "${(best as NiftiVolume & { name?: string }).name ?? "an alternative"}" - ` +
+        `its RSS/_EchoCombined CoV is ${(bestCoV * 100).toFixed(1)}% against ` +
+        `${(preferredCoV * 100).toFixed(1)}% for the preferred one, so the ` +
+        `sensitivity field belongs to it.`,
+    );
+  } else {
+    console.warn(
+      `magnitude: RSS(per-echo)/_EchoCombined varies (CoV ` +
+        `${(preferredCoV * 100).toFixed(1)}%) and no alternative matched better. ` +
+        `The sensitivity correction may be off.`,
+    );
+  }
+  return best;
+}
+
+function lineageCoV(mag: NiftiVolume, echoCombined: Float32Array): number {
   const { data, nxyz } = mag;
   const nt = mag.dims[3];
   const stride = Math.max(1, Math.floor(nxyz / 5000));
@@ -311,23 +385,9 @@ function sanityCheckRss(mag: NiftiVolume, echoCombined: Float32Array): void {
     sumSq += r * r;
     n++;
   }
-  if (n < 50) return;
-
+  if (n < 50) return NaN;
   const mean = sum / n;
-  const cov =
-    mean > 0 ? Math.sqrt(Math.max(0, sumSq / n - mean * mean)) / mean : Infinity;
-  const pct = (cov * 100).toFixed(1);
-  if (cov > 0.05) {
-    console.warn(
-      `sensitivity correction sanity check: RSS(per-echo magnitude) / _EchoCombined ` +
-        `varies across the brain (CoV ${pct}%, mean ratio ${mean.toFixed(3)}). ` +
-        `Expected a near-constant ratio - the inputs may not be the matching pair ` +
-        `and the recovered field could be off.`,
-    );
-  } else {
-    console.info(
-      `sensitivity correction: RSS(per-echo magnitude) / _EchoCombined ratio ` +
-        `${mean.toFixed(3)} (CoV ${pct}%) - consistent.`,
-    );
-  }
+  return mean > 0
+    ? Math.sqrt(Math.max(0, sumSq / n - mean * mean)) / mean
+    : Infinity;
 }

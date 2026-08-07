@@ -717,3 +717,26 @@ describe("scanner-export SeriesDescriptions (dcm2niix -f %d)", () => {
     );
   });
 });
+
+describe("per-echo magnitude candidates for the recompute", () => {
+  // The recompute needs a per-echo magnitude that shares a lineage with the
+  // sensitivity field. Under PNAC that is the SIEMENS PRODUCT magnitude, not
+  // _Aspire_M: the product sits downstream of PreScanNormalize where _Aspire_M
+  // sits upstream (its RSS/_EchoCombined spread is far larger). So the product
+  // magnitude has to be offered as a candidate at all - it previously was not,
+  // which is why the correction could never be right on those folders.
+  it("offers both the ASPIRE and the product magnitude", () => {
+    const ids = OUTPUT_CATALOG.filter(
+      (k) => k.recomputeInput === "magnitude",
+    ).map((k) => k.id);
+    expect(ids).toContain("combined_mag");
+    expect(ids).toContain("product_mag");
+  });
+
+  it("keeps the corrected magnitude out of that role", () => {
+    // _sensitivity_corrected_mag is already combined AND corrected; feeding it
+    // in as a per-echo input would double-count both steps.
+    const cm = OUTPUT_CATALOG.find((k) => k.id === "sensitivity_corrected_mag");
+    expect(cm?.recomputeInput).toBe("correctedMag");
+  });
+});

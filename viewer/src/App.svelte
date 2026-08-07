@@ -129,8 +129,6 @@
   // True once the worker has recovered a sensitivity field from the
   // echo-combined + sensitivity-corrected magnitude pair.
   let workerHasField = $state(false);
-  /** True once the recon's own corrected magnitude is loaded and usable. */
-  let workerHasExportedMag = $state(false);
   // The resolved production state (tanh scale, where it came from, whether the
   // relaxation weight is present and does anything), reported by the worker on
   // "ready" so the panel can state it rather than let the user assume.
@@ -176,7 +174,6 @@
     workerReady = false;
     workerNt = 0;
     workerHasField = false;
-    workerHasExportedMag = false;
     workerProduction = null;
   }
 
@@ -185,7 +182,6 @@
     if (m.type === "ready") {
       workerNt = m.nt;
       workerHasField = !!m.hasField;
-      workerHasExportedMag = !!m.hasExportedMag;
       workerProduction = m.production ?? null;
       // Open on the strength the recon actually ran with, so the first thing
       // shown is what the scanner produced and the slider moves away from it
@@ -235,12 +231,22 @@
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  const magInputItem = $derived.by(() => {
+  /** Every per-echo magnitude that could feed the recompute, best guess first.
+   *  _Aspire_M is preferred when present; the Siemens product magnitude is the
+   *  fallback the worker switches to when the field turns out to belong to it
+   *  (PNAC). The choice is made from the data, never by the user. */
+  const MAG_PREFERENCE = ["combined_mag", "input_mag_echoes", "product_mag"];
+  const magCandidates = $derived.by(() => {
+    const found: ClassifiedOutput[] = [];
     for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "magnitude") return o;
+      if (o.kind?.recomputeInput === "magnitude") found.push(o);
     }
-    return null;
+    return found.sort(
+      (a, b) =>
+        MAG_PREFERENCE.indexOf(a.kind!.id) - MAG_PREFERENCE.indexOf(b.kind!.id),
+    );
   });
+  const magInputItem = $derived(magCandidates[0] ?? null);
   // Phase for the mask: prefer the pre-tanh high-pass-filtered combined phase
   // (`filteredPhase`), which reproduces the recon's phase mask. Fall back to the
   // raw combined phase (`phase`, e.g. _Aspire_P) only when no filtered phase was
@@ -567,6 +573,7 @@
     w.postMessage({
       type: "init",
       magFile: magItem.file,
+      altMagFiles: magCandidates.slice(1).map((o) => o.file),
       phaseFile: phaseItem.file,
       sensitivityFieldFile: sensitivityFieldItem?.file,
       echoCombinedFile: echoCombinedItem?.file,
@@ -604,7 +611,6 @@
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
       correctSensitivity: params.correctSensitivity,
-      magSource: params.magSource,
       relaxation: params.relaxation,
       relaxMethod: params.relaxMethod,
       shellStrength: params.shellStrength,
@@ -759,7 +765,6 @@
               phaseLabel={phaseInputItem?.kind?.label ?? null}
               {phaseIsFiltered}
               sensitivityAvailable={workerHasField}
-              exportedMagAvailable={workerHasExportedMag}
               production={workerProduction}
               canSave={recomputed !== null}
               onSave={saveRecomputed}

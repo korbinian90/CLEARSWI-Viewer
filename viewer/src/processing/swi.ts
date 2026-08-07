@@ -35,8 +35,6 @@ export interface Volume4D {
 }
 
 export type MagCombine = "SNR" | "average" | "last" | "echo";
-/** Where the combined, sensitivity-corrected magnitude comes from. */
-export type MagSource = "exported" | "echoes";
 export type PhaseScalingType =
   | "tanh"
   | "negativetanh"
@@ -57,26 +55,8 @@ export interface SwiParams {
   mipSlices: number;
   /** Apply the recovered coil-sensitivity correction to each echo before
    *  combining. Only takes effect when a sensitivity field was supplied to the
-   *  pipeline AND `magSource` is "echoes"; a no-op otherwise. */
+   *  pipeline; a no-op otherwise. */
   correctSensitivity: boolean;
-  /**
-   * Where the combined, sensitivity-corrected magnitude comes from.
-   *
-   * `exported` uses the recon's own `_sensitivity_corrected_mag` verbatim, so
-   * the recompute starts from the SAME magnitude ICE fed its SWI. Default
-   * whenever that series is present, because RECONSTRUCTING it from the
-   * per-echo magnitude is only valid when the two share a lineage - and under
-   * PNAC they do not. ICE's corrected magnitude and the per-echo reconstruction
-   * differ in their deep/shell ratio, and RSS(_Aspire_M)/_EchoCombined varies
-   * far more than for a matched pair. Applying the recovered factor there moves
-   * the magnitude AWAY from the recon.
-   *
-   * `echoes` is the older path: combine the per-echo magnitude with
-   * `magCombine`, optionally times the recovered field. It is what makes the
-   * echo-combination controls meaningful, so it stays available - but it is
-   * only trustworthy when those two inputs really are a matched pair.
-   */
-  magSource: MagSource;
   /** Soft phase-mask relaxation, in ICE's own vocabulary. Only takes effect on
    *  the production path (a resolvable tanh scale plus an exported weight); a
    *  no-op otherwise. */
@@ -133,11 +113,6 @@ export const DEFAULT_SWI_PARAMS: SwiParams = {
   // On when a sensitivity field is recoverable; a no-op otherwise, and also a
   // no-op on the exported path, where the magnitude is already corrected.
   correctSensitivity: true,
-  // Start from the recon's own corrected magnitude when it was exported, so the
-  // default recompute matches the shipped CLEAR-SWI instead of rebuilding the
-  // magnitude from inputs that may not share a lineage. Falls back to the
-  // per-echo path automatically when the series is absent.
-  magSource: "exported",
   // OFF, matching ICE (an unset relaxation mode now means off). The dark border
   // band this corrects for is scan-dependent and the correction costs contrast
   // on punctate findings, so it is not a price to pay on every scan.
@@ -1900,17 +1875,12 @@ export class SwiPipeline {
   private mipCache: { key: string; data: Float32Array } | null = null;
   private prodMaskCache: { key: string; data: Float32Array } | null = null;
 
-  /** The recon's own `_sensitivity_corrected_mag`, when the folder carried it. */
-  private readonly exportedMag: Float32Array | null;
-  /** True when the recon's combined magnitude is available to use verbatim. */
-  readonly hasExportedMag: boolean;
 
   constructor(
     mag: Volume4D,
     phase: Volume4D,
     sensFactor: Float32Array | null = null,
     production: ProductionVolumes | null = null,
-    exportedMag: Float32Array | null = null,
   ) {
     if (
       mag.dims[0] !== phase.dims[0] ||
@@ -1927,13 +1897,6 @@ export class SwiPipeline {
     this.sensFactor =
       sensFactor && sensFactor.length >= mag.nxyz ? sensFactor : null;
     this.hasField = this.sensFactor !== null;
-    // Same grid rule as the field: everything downstream is elementwise, so a
-    // mismatch would silently pair unrelated voxels rather than fail.
-    this.exportedMag =
-      exportedMag && exportedMag.length >= mag.nxyz
-        ? exportedMag.subarray(0, mag.nxyz)
-        : null;
-    this.hasExportedMag = this.exportedMag !== null;
     this.dims = [mag.dims[0], mag.dims[1], mag.dims[2]];
     this.nt = mag.dims[3];
 
@@ -1956,22 +1919,13 @@ export class SwiPipeline {
     );
   }
 
-  /** True when the recon's own combined magnitude is being used verbatim. */
-  private usingExported(p: SwiParams): boolean {
-    return p.magSource === "exported" && this.exportedMag !== null;
-  }
-
-  /** The active sensitivity factor for these params (null = no correction).
-   *  Inert on the exported path: that magnitude is ALREADY corrected, so
-   *  applying the factor again would double-correct. */
+  /** The active sensitivity factor for these params (null = no correction). */
   private activeSens(p: SwiParams): Float32Array | null {
-    if (this.usingExported(p)) return null;
     return p.correctSensitivity ? this.sensFactor : null;
   }
 
   /** Cache key for everything that feeds the combined magnitude. */
   private magKey(p: SwiParams): string {
-    if (this.usingExported(p)) return "exported";
     const sens = this.activeSens(p) ? "c" : "u";
     return `${p.magCombine}:${p.echoIndex}:${sens}`;
   }
@@ -1979,11 +1933,12 @@ export class SwiPipeline {
   private combinedMag(p: SwiParams): Float32Array {
     const key = this.magKey(p);
     if (this.magCache && this.magCache.key === key) return this.magCache.data;
-    // The recon's own corrected magnitude, used verbatim. This is the whole
-    // point of the exported path: no reconstruction, so no lineage assumption.
-    const data = this.usingExported(p)
-      ? (this.exportedMag as Float32Array)
-      : combineEchoes(this.mag, p.magCombine, p.echoIndex, this.activeSens(p));
+    const data = combineEchoes(
+      this.mag,
+      p.magCombine,
+      p.echoIndex,
+      this.activeSens(p),
+    );
     this.magCache = { key, data };
     return data;
   }

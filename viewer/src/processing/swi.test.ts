@@ -390,9 +390,6 @@ describe("SwiPipeline", () => {
 
   const params = (over: Partial<SwiParams> = {}): SwiParams => ({
     magCombine: "SNR",
-    // Tests drive the per-echo path unless they say otherwise; the exported
-    // magnitude is only available when a folder carried one.
-    magSource: "echoes",
     echoIndex: 0,
     softplus: true,
     phaseStrength: 4,
@@ -528,89 +525,5 @@ describe("SwiPipeline", () => {
       const out = p.computeSwi(params({ phaseType }));
       expect([...out].every(Number.isFinite)).toBe(true);
     }
-  });
-});
-
-describe("magSource: the recon's own corrected magnitude", () => {
-  // Under PNAC the per-echo magnitude and _EchoCombined are DIFFERENT lineages,
-  // so any factor recovered from them is meaningless and applying it moves the
-  // magnitude away from the recon. ICE's corrected magnitude and the
-  // reconstructed one differ in their deep/shell ratio, by both the
-  // recovered-pair and the exported-field routes. Using the exported
-  // magnitude verbatim removes the assumption entirely.
-  const N = 4;
-  const NXYZ = N * N * N;
-
-  function pair(nt = 3) {
-    const magData = new Float32Array(NXYZ * nt);
-    const phaseData = new Float32Array(NXYZ * nt);
-    for (let e = 0; e < nt; e++) {
-      for (let s = 0; s < NXYZ; s++) {
-        magData[e * NXYZ + s] = (s + 1) * (e + 1);
-        phaseData[e * NXYZ + s] = Math.sin(s * 0.4) * 2;
-      }
-    }
-    const dims = [N, N, N, nt] as [number, number, number, number];
-    return {
-      mag: { data: magData, dims, nxyz: NXYZ },
-      phase: { data: phaseData, dims, nxyz: NXYZ },
-    };
-  }
-
-  /** Flat params: softplus off and strength 0 => SWI IS the combined magnitude. */
-  const flat = (over: Partial<SwiParams> = {}): SwiParams => ({
-    magCombine: "SNR",
-    magSource: "exported",
-    echoIndex: 0,
-    softplus: false,
-    phaseStrength: 0,
-    phaseType: "tanh",
-    mipSlices: 8,
-    correctSensitivity: true,
-    relaxation: "off",
-    relaxMethod: "ice",
-    shellStrength: 1,
-    shellSizeMm: 6,
-    magnitudeGate: true,
-    ...over,
-  });
-
-  const { mag, phase } = pair();
-  const exported = new Float32Array(NXYZ).fill(7);
-
-  it("reports whether an exported magnitude is available", () => {
-    expect(new SwiPipeline(mag, phase, null, null, exported).hasExportedMag).toBe(true);
-    expect(new SwiPipeline(mag, phase).hasExportedMag).toBe(false);
-  });
-
-  it("uses it verbatim, so echo combination cannot change the result", () => {
-    const p = new SwiPipeline(mag, phase, null, null, exported);
-    const a = p.computeSwi(flat());
-    const b = p.computeSwi(flat({ magCombine: "average" }));
-    expect(Array.from(a.slice(0, 8))).toEqual(Array.from(b.slice(0, 8)));
-    for (let i = 0; i < 8; i++) expect(a[i]).toBeCloseTo(7, 5);
-  });
-
-  it("does not double-apply the sensitivity factor", () => {
-    // The exported magnitude is ALREADY corrected; applying the recovered field
-    // on top would correct it twice.
-    const factor = new Float32Array(NXYZ).fill(3);
-    const p = new SwiPipeline(mag, phase, factor, null, exported);
-    const out = p.computeSwi(flat({ correctSensitivity: true }));
-    for (let i = 0; i < 8; i++) expect(out[i]).toBeCloseTo(7, 5);
-  });
-
-  it("falls back to the per-echo path when nothing was exported", () => {
-    const p = new SwiPipeline(mag, phase);
-    const out = p.computeSwi(flat({ magSource: "exported" }));
-    const ref = p.computeSwi(flat({ magSource: "echoes" }));
-    expect(Array.from(out.slice(0, 8))).toEqual(Array.from(ref.slice(0, 8)));
-  });
-
-  it("switching source invalidates the cached magnitude", () => {
-    const p = new SwiPipeline(mag, phase, null, null, exported);
-    const viaExport = Array.from(p.computeSwi(flat({ magSource: "exported" })).slice(0, 8));
-    const viaEchoes = Array.from(p.computeSwi(flat({ magSource: "echoes" })).slice(0, 8));
-    expect(viaExport).not.toEqual(viaEchoes);
   });
 });

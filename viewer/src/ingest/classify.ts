@@ -294,6 +294,12 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "gray",
     patterns: [],
     requirement: "Siemens product recon (ImageType M)",
+    // A recompute candidate, not just something to look at. Under PNAC this is
+    // the per-echo magnitude that shares a lineage with the sensitivity field:
+    // it sits DOWNSTREAM of PreScanNormalize, where _Aspire_M sits upstream.
+    // RSS / _EchoCombined varies far less here than for _Aspire_M. Which one gets used is decided from that
+    // ratio at load time, never by the user - see pickMagnitude in the worker.
+    recomputeInput: "magnitude",
   },
   {
     id: "product_phase",
