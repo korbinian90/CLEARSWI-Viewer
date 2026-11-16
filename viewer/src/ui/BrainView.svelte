@@ -40,6 +40,7 @@
     autoscale = false,
     showColorbar = false,
     radiological = true,
+    dataset = 0,
     onColormaps = undefined,
     onLocation = undefined,
     onRange = undefined,
@@ -60,6 +61,8 @@
     showColorbar?: boolean;
     /** Radiological convention (patient left on screen right) in 2D slices. */
     radiological?: boolean;
+    /** Changes when a new folder is loaded; drops the remembered windows. */
+    dataset?: number;
     onColormaps?: (names: string[]) => void;
     onLocation?: (loc: PickedLocation) => void;
     /** Reports the displayed window (cal_min/cal_max) after each load or
@@ -241,7 +244,9 @@
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
-      e.stopPropagation();
+      // NiiVue's own wheel listener sits on the same canvas; this one is registered
+      // first, so the immediate stop keeps it from also stepping the slice.
+      e.stopImmediatePropagation();
       zoomBy(e.deltaY < 0 ? 1.25 : 0.8);
     };
     canvas.addEventListener("wheel", onWheel, { capture: true, passive: false });
@@ -325,6 +330,13 @@
     if (!nv || !ready) return;
     nv.isRadiological = r;
     nv.drawScene?.();
+  });
+
+  $effect(() => {
+    void dataset;
+    userWindows.clear();
+    // a drag on the previous folder's image must not be stored for the new one
+    loadedName = "";
   });
 
   // Toggle trilinear (smooth) / nearest interpolation.
