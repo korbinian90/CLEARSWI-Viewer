@@ -38,6 +38,7 @@ export type MagCombine = "SNR" | "average" | "last" | "echo";
 export type PhaseScalingType =
   | "tanh"
   | "negativetanh"
+  | "symmetrictanh"
   | "positive"
   | "negative"
   | "triangular";
@@ -506,7 +507,7 @@ function medianPositive(
   const pos: number[] = [];
   for (let i = 0; i < phase.length; i += stride) {
     if (mask && !(mask[i] > 0)) continue;
-    const v = sign * phase[i];
+    const v = sign === 0 ? Math.abs(phase[i]) : sign * phase[i];
     if (v > 0 && Number.isFinite(v)) pos.push(v);
   }
   if (pos.length === 0) return 0;
@@ -553,7 +554,7 @@ export function phaseMask(
   // (`swiphase = -swiphase`), so its scale `m` comes from the originally-negative
   // values, not the positive phase. Sample the median with the matching sign; the
   // negativetanh curve in the loop below is already the negated-phase tanh.
-  const medSign = type === "negativetanh" ? -1 : 1;
+  const medSign = type === "negativetanh" ? -1 : type === "symmetrictanh" ? 0 : 1;
   const med = medianPositive(phase, signal, medSign) || 1e-6;
   const m = (med * 10) / strength;
 
@@ -569,6 +570,10 @@ export function phaseMask(
         // the negative side (see medSign). Emphasises negative instead of
         // positive phase.
         v = (1 + Math.tanh(1 + x / m)) / 2;
+        break;
+      case "symmetrictanh":
+        // the darkening of tanh and negative tanh added: both phase signs darken
+        v = (Math.tanh(1 - x / m) + Math.tanh(1 + x / m)) / 2;
         break;
       case "positive":
         // Linearly darken positive phase, clamp to [0, 1].
@@ -1327,8 +1332,13 @@ export function strengthFromScale(
   return Number.isFinite(s) && s > 0 ? s : null;
 }
 
-/** The stock tanh phase mask: `f = (1 + tanh(1 - F/m)) / 2`. */
-export function tanhPhaseMask(field: Float32Array, m: number): Float32Array {
+/** The stock tanh phase mask: `f = (1 + tanh(1 - F/m)) / 2`. `symmetric` adds the
+ *  darkening of the negative tanh, `f(F) + f(-F) - 1`, so both phase signs darken. */
+export function tanhPhaseMask(
+  field: Float32Array,
+  m: number,
+  symmetric = false,
+): Float32Array {
   const out = new Float32Array(field.length);
   if (!(m > 0)) {
     out.fill(1);
@@ -1336,7 +1346,10 @@ export function tanhPhaseMask(field: Float32Array, m: number): Float32Array {
   }
   const inv = 1 / m;
   for (let i = 0; i < field.length; i++) {
-    out[i] = (1 + Math.tanh(1 - field[i] * inv)) / 2;
+    const x = field[i] * inv;
+    out[i] = symmetric
+      ? (Math.tanh(1 - x) + Math.tanh(1 + x)) / 2
+      : (1 + Math.tanh(1 - x)) / 2;
   }
   return out;
 }
@@ -1354,11 +1367,15 @@ export function tanhPhaseMask(field: Float32Array, m: number): Float32Array {
  * clustering gate, the outside-mask override, the smoothing and the clamp - so
  * no spatial step is needed here.
  */
-export function relaxTowardNeutral(mask: Float32Array, weight: Float32Array): void {
+export function relaxTowardNeutral(
+  mask: Float32Array,
+  weight: Float32Array,
+  neutral = NEUTRAL_LEVEL,
+): void {
   const n = Math.min(mask.length, weight.length);
   for (let i = 0; i < n; i++) {
     const w = Number.isFinite(weight[i]) ? weight[i] : 1;
-    let v = NEUTRAL_LEVEL + w * (mask[i] - NEUTRAL_LEVEL);
+    let v = neutral + w * (mask[i] - neutral);
     if (v < 0) v = 0;
     else if (v > 1) v = 1;
     mask[i] = v;
@@ -1663,6 +1680,8 @@ export interface ProductionParams {
   /** Include the magnitude gate in the weight. Defaults to true, the safe
    *  state; false is a diagnostic that no ICE setting reproduces. */
   magnitudeGate?: boolean;
+  /** Symmetric tanh (both phase signs darken) instead of the stock tanh. */
+  symmetric?: boolean;
 }
 
 /**
@@ -1773,7 +1792,8 @@ export function productionPhaseMask(
   status: ProductionStatus,
   p: ProductionParams,
 ): Float32Array {
-  const f = tanhPhaseMask(v.field, scaleAtStrength(status, p.iceStrength));
+  const m = scaleAtStrength(status, p.iceStrength);
+  const f = tanhPhaseMask(v.field, m);
   // The gate reads the STOCK mask, before the blend - the same order ICE uses.
   const w = relaxationWeightFor(
     v,
@@ -1784,9 +1804,11 @@ export function productionPhaseMask(
     p.shellSizeMm ?? DEFAULT_SHELL_SIZE_MM,
     p.magnitudeGate ?? true,
   );
-  if (w) relaxTowardNeutral(f, w);
-  if (v.displayMask) applyNeutralOutside(f, v.displayMask);
-  return f;
+  // Symmetric: same gate, but the blend targets its own zero-phase level, tanh(1).
+  const out = p.symmetric ? tanhPhaseMask(v.field, m, true) : f;
+  if (w) relaxTowardNeutral(out, w, p.symmetric ? Math.tanh(1) : NEUTRAL_LEVEL);
+  if (v.displayMask) applyNeutralOutside(out, v.displayMask);
+  return out;
 }
 
 /**
@@ -2004,7 +2026,7 @@ export class SwiPipeline {
   }
 
   private prodMaskKey(p: SwiParams): string {
-    return `${p.phaseStrength}:${p.relaxation}:${p.relaxMethod}:${p.shellStrength}:${p.shellSizeMm}:${p.magnitudeGate}`;
+    return `${p.phaseStrength}:${p.relaxation}:${p.relaxMethod}:${p.shellStrength}:${p.shellSizeMm}:${p.magnitudeGate}:${p.phaseType === "symmetrictanh"}`;
   }
 
   /**
@@ -2032,6 +2054,7 @@ export class SwiPipeline {
         shellStrength: p.shellStrength,
         shellSizeMm: p.shellSizeMm,
         magnitudeGate: p.magnitudeGate,
+        symmetric: p.phaseType === "symmetrictanh",
       },
     );
     this.prodMaskCache = { key, data };

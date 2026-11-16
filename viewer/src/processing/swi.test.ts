@@ -10,6 +10,7 @@ import {
   signalMask,
   softplusScale,
   SwiPipeline,
+  tanhPhaseMask,
   type SwiParams,
   type Volume4D,
 } from "./swi";
@@ -518,6 +519,7 @@ describe("SwiPipeline", () => {
     for (const phaseType of [
       "tanh",
       "negativetanh",
+      "symmetrictanh",
       "positive",
       "negative",
       "triangular",
@@ -588,5 +590,26 @@ describe("the recon's own echo combination", () => {
     const p = new SwiPipeline(mag, phase);
     const out = p.computeSwi(flat());
     expect(out[0]).not.toBeCloseTo(100, 4);
+  });
+});
+
+describe("symmetric tanh", () => {
+  const x = Float32Array.from({ length: 81 }, (_, i) => (i - 40) * 0.5);
+  it("adds the darkening of tanh and negative tanh", () => {
+    const pos = tanhPhaseMask(x, 2.5);
+    const neg = tanhPhaseMask(x.map((v) => -v), 2.5);
+    const sym = tanhPhaseMask(x, 2.5, true);
+    for (let i = 0; i < x.length; i++) {
+      expect(sym[i]).toBeCloseTo(pos[i] + neg[i] - 1, 6);
+      expect(sym[i]).toBeCloseTo(sym[x.length - 1 - i], 6);
+    }
+    expect(sym[40]).toBeCloseTo(Math.tanh(1), 6);
+    expect(sym[0]).toBeLessThan(0.01);
+    expect(sym[80]).toBeLessThan(0.01);
+  });
+  it("is even in the phase on the exploratory path", () => {
+    const a = phaseMask(x, 4, "symmetrictanh");
+    const b = phaseMask(x.map((v) => -v), 4, "symmetrictanh");
+    for (let i = 0; i < x.length; i++) expect(a[i]).toBeCloseTo(b[i], 6);
   });
 });
