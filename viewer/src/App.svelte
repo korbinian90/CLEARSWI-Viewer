@@ -420,6 +420,7 @@
 <div class="app">
   <header>
     <h1>CLEAR-SWI Viewer</h1>
+    <p class="ruo-notice">Research use only. Not a medical device. Not intended for diagnosis, treatment or clinical decisions.</p>
     <p class="tagline">
       Load a folder of CLEAR-SWI ICE outputs. Everything runs locally in the
       browser — no upload, no network.
@@ -600,6 +601,12 @@
   }
   header h1 {
     margin: 0 0 0.25rem;
+  }
+  .ruo-notice {
+    margin: 0 0 0.35rem;
+    color: #f0c674;
+    font-size: 0.85rem;
+    font-weight: 600;
   }
   .tagline {
     color: #888;
