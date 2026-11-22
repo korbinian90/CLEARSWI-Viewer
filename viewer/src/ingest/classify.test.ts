@@ -4,8 +4,13 @@ import {
   classifyWithMeta,
   detectJuliaWritesteps,
   matchKind,
+  relaxationFromImageType,
+  strengthFromImageType,
   OUTPUT_CATALOG,
   OUTPUT_GROUPS,
+  OUTPUT_UNITS,
+  unitsFor,
+  wantsColorbar,
   type DicomMeta,
 } from "./classify";
 import { named } from "../testing/fixtures";
@@ -108,6 +113,23 @@ describe("matchKind", () => {
     expect(idOf("mip_final")).toBe("clearswi_mip");
     expect(idOf("vq")).toBe("voxelquality");
     expect(idOf("vq_mask")).toBe("voxelquality_mask");
+    expect(idOf("w_vq")).toBe("weight_vq");
+    expect(idOf("w_keepdark")).toBe("weight_keepdark");
+  });
+
+  it("distinguishes the two relaxation terms by their full postfix", () => {
+    // Named apart at the head on purpose - `_Romeo_KeepDarkWeight` rather than
+    // `..._WeightKeepDark` - so tail truncation cannot collapse it into
+    // `_Romeo_WeightVq`. Their maximum is a third series.
+    expect(idOf("proto_Romeo_WeightVq")).toBe("weight_vq");
+    expect(idOf("proto_Romeo_KeepDarkWeight")).toBe("weight_keepdark");
+    expect(idOf("proto_Romeo_PhaseTrustWeight")).toBe("phase_trust_weight");
+    // And this is what the rename bought: a tail truncated to `_Romeo_Weight`
+    // now strictly prefixes exactly ONE catalogue pattern, so it recovers
+    // WeightVq instead of being refused as ambiguous. Had the sibling been named
+    // `_Romeo_WeightKeepDark` the same tail would have prefixed both and the
+    // truncation would have been unresolvable.
+    expect(idOf("proto_Romeo_Weight")).toBe("weight_vq");
   });
 
   it("returns null for a name with no catalogue signal", () => {
@@ -281,6 +303,80 @@ describe("classify: ICE DICOM export", () => {
     expect(byStem.get(`${PROTOCOL}_Uncorrected_Phase`)).toBe("uncorrected_phase");
   });
 
+  it("gives each production-set series its own kind and recompute role", () => {
+    // The four volumes that turn the phase-mask recompute from an approximation
+    // into a reproduction. `_Romeo_Estimator_Mask` must not fall
+    // into `romeo_mask`'s slot - they are the 0.40 and 0.15 thresholds and are
+    // not interchangeable - and `_CLEAR-SWI_relaxation_weight` must not be
+    // swallowed by the `_CLEAR-SWI` postfix sitting inside it.
+    const stems = [
+      `${PROTOCOL}_Romeo_VoxelQuality`,
+      `${PROTOCOL}_Romeo_Estimator_Mask`,
+      `${PROTOCOL}_Romeo_Mask`,
+      `${PROTOCOL}_CLEAR-SWI_relaxation_weight`,
+      `${PROTOCOL}_CLEAR-SWI`,
+    ];
+    const res = classify(stems.map((s) => named(`${s}.nii`)));
+    const id = (s: string) => res.find((r) => r.stem === s)?.kind?.id ?? null;
+    const role = (s: string) =>
+      res.find((r) => r.stem === s)?.kind?.recomputeInput ?? null;
+
+    expect(id(`${PROTOCOL}_Romeo_VoxelQuality`)).toBe("voxelquality");
+    expect(id(`${PROTOCOL}_Romeo_Estimator_Mask`)).toBe("romeo_estimator_mask");
+    expect(id(`${PROTOCOL}_Romeo_Mask`)).toBe("romeo_mask");
+    expect(id(`${PROTOCOL}_CLEAR-SWI_relaxation_weight`)).toBe(
+      "clearswi_relaxation_weight",
+    );
+    expect(id(`${PROTOCOL}_CLEAR-SWI`)).toBe("clearswi");
+
+    expect(role(`${PROTOCOL}_Romeo_VoxelQuality`)).toBe("voxelQuality");
+    expect(role(`${PROTOCOL}_Romeo_Estimator_Mask`)).toBe("estimatorMask");
+    expect(role(`${PROTOCOL}_Romeo_Mask`)).toBe("displayMask");
+    expect(role(`${PROTOCOL}_CLEAR-SWI_relaxation_weight`)).toBe("relaxWeight");
+  });
+
+  it("keeps the two relaxation terms and their maximum in separate slots", () => {
+    // `_Romeo_PhaseTrustWeight` is the max of the other two. All three ship
+    // together and none may squat on another's slot - the viewer needs the terms
+    // apart, because a max cannot be undone.
+    const stems = [
+      `${PROTOCOL}_Romeo_WeightVq`,
+      `${PROTOCOL}_Romeo_KeepDarkWeight`,
+      `${PROTOCOL}_Romeo_PhaseTrustWeight`,
+      `${PROTOCOL}_CLEAR-SWI_relaxation_weight`,
+    ];
+    const res = classify(stems.map((x) => named(`${x}.nii`)));
+    const id = (x: string) => res.find((r) => r.stem === x)?.kind?.id ?? null;
+    const role = (x: string) =>
+      res.find((r) => r.stem === x)?.kind?.recomputeInput ?? null;
+    expect(id(stems[0])).toBe("weight_vq");
+    expect(id(stems[1])).toBe("weight_keepdark");
+    expect(id(stems[2])).toBe("phase_trust_weight");
+    expect(id(stems[3])).toBe("clearswi_relaxation_weight");
+    expect(role(stems[0])).toBe("weightVq");
+    expect(role(stems[1])).toBe("weightKeepDark");
+    expect(role(stems[2])).toBe("phaseTrustWeight");
+    expect(new Set(stems.map(id)).size).toBe(4);
+  });
+
+  it("survives the truncation that eats the production series' prefixes", () => {
+    // Real exports from the long Research protocol: ICE truncates the
+    // SeriesDescription to the 64-character DICOM LO limit from the FRONT, so
+    // the postfix survives intact and rightmost matching still works.
+    const byTrunc = classifyStems([
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x_CLEAR-SWI_relaxation_weight",
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x1.5_TE4_Romeo_Estimator_Mask",
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x1.5_TE4_4_Romeo_VoxelQuality",
+      "Research_v1_long_CLEAR-SWI_v3_.4x.4x1.5_TE4__CLEAR-SWI_phasemask",
+    ]);
+    expect([...byTrunc.values()]).toEqual([
+      "clearswi_relaxation_weight",
+      "romeo_estimator_mask",
+      "voxelquality",
+      "clearswi_phasemask",
+    ]);
+  });
+
   it("labels a bare-protocol series with ImageType P as the product phase", () => {
     const stems = [PROTOCOL, `${PROTOCOL}_Aspire_M`];
     const m: Record<string, DicomMeta> = {
@@ -421,6 +517,28 @@ describe("classify: CLEAR-SWI.jl writesteps folder", () => {
   });
 });
 
+describe("relaxationFromImageType", () => {
+  it("reads the mode ICE tags on the series", () => {
+    // dcm2niix splits ImageTypeText on underscores, so both forms occur.
+    expect(relaxationFromImageType(["ORIGINAL", "P", "RELAX_2"])).toBe(2);
+    expect(relaxationFromImageType(["ORIGINAL", "P", "RELAX", "4"])).toBe(4);
+    expect(relaxationFromImageType(["relax_1"])).toBe(1);
+  });
+
+  it("refuses anything outside relaxation mode's range", () => {
+    expect(relaxationFromImageType(["RELAX_0"])).toBeNull();
+    expect(relaxationFromImageType(["RELAX_9"])).toBeNull();
+    expect(relaxationFromImageType(["RELAXATION"])).toBeNull();
+    expect(relaxationFromImageType(undefined)).toBeNull();
+  });
+
+  it("is not confused by the strength token beside it", () => {
+    const t = ["ND", "DIS3D", "CLEAR-SWI filter", "STRENGTH", "15", "RELAX", "3"];
+    expect(relaxationFromImageType(t)).toBe(3);
+    expect(strengthFromImageType(t)).toBe(15);
+  });
+});
+
 describe("detectJuliaWritesteps", () => {
   it("is decided by settings_swi.txt alone", () => {
     expect(detectJuliaWritesteps([named("settings_swi.txt"), named("swi.nii")])).toBe(
@@ -514,5 +632,111 @@ describe("classify: plain NIfTI folders", () => {
   it("does not guess a protocol from a single file", () => {
     const byStem = classifyStems(["proto_CLEAR-SWI"]);
     expect(byStem.get("proto_CLEAR-SWI")).toBe("clearswi");
+  });
+});
+
+describe("output units", () => {
+  it("every catalogue id referenced by OUTPUT_UNITS exists", () => {
+    const ids = new Set(OUTPUT_CATALOG.map((k) => k.id));
+    for (const id of Object.keys(OUTPUT_UNITS)) {
+      expect(ids.has(id), `OUTPUT_UNITS has unknown id "${id}"`).toBe(true);
+    }
+  });
+
+  it("every output that gets a colorbar has a units entry", () => {
+    // A colorbar without a caption is the failure this guards: the user sees a
+    // gradient and no way to know what it measures.
+    for (const kind of OUTPUT_CATALOG) {
+      if (!wantsColorbar(kind)) continue;
+      expect(unitsFor(kind), `${kind.id} gets a colorbar but has no units`).not.toBeNull();
+    }
+  });
+
+  it("carries the units that were measured off real ICE exports", () => {
+    // Values verified against the per-frame PixelValueTransformationSequence of
+    // ICE DICOM and the recon stage that writes each one.
+    expect(unitsFor(matchKind("x_romeo_b0"))?.unit).toBe("Hz");
+    expect(unitsFor(matchKind("x_r2star"))?.unit).toBe("1/s");
+    expect(unitsFor(matchKind("x_t2star"))?.unit).toBe("ms");
+    expect(unitsFor(matchKind("x_romeo_p"))?.unit).toBe("rad");
+  });
+
+  it("refuses to call the non-radian phase exports radians", () => {
+    // The recon writes slope 2 / intercept -4096 for these: +/-4096
+    // representing +/-pi. Labelling them "rad" would be wrong by 4096/pi.
+    for (const stem of ["x_aspire_p", "x_uncorrected_phase"]) {
+      const u = unitsFor(matchKind(stem));
+      expect(u?.unit).toBeNull();
+      expect(u?.note).toMatch(/±4096/);
+    }
+  });
+
+  it("flags the Laplacian export as voxel-count scaled rather than radians", () => {
+    // The exported values land near Romeo_P's +/-31.4 rad only after dividing
+    // by nx*ny*nz.
+    const u = unitsFor(matchKind("x_laplacianunwrapped"));
+    expect(u?.unit).toBeNull();
+    expect(u?.note).toMatch(/voxel count/);
+  });
+
+  it("does not invent units for magnitude-style outputs", () => {
+    for (const stem of ["x_clear_swi_mag", "x_echocombined"]) {
+      const k = matchKind(stem);
+      if (!k) continue;
+      expect(unitsFor(k)?.unit ?? null).toBeNull();
+    }
+  });
+});
+
+describe("scanner-export SeriesDescriptions (dcm2niix -f %d)", () => {
+  // Real descriptions from a 3_3_3 PNAC scanner export. dcm2niix names outputs by
+  // SeriesDescription, so these are the stems the classifier actually sees.
+  const cases: Array<[string, string]> = [
+    ["clearswi_gre_3_3_3_CLEAR-SWI", "clearswi"],
+    ["clearswi_gre_3_3_3_EchoCombined", "echo_combined"],
+    ["clearswi_gre_3_3_3_sensitivity_field", "sensitivity"],
+    ["clearswi_gre_3_3_3_sensitivity_corrected_mag", "sensitivity_corrected_mag"],
+    ["clearswi_gre_3_3_3_CLEAR-SWI_filtered_phase", "clearswi_filtered_phase"],
+    ["clearswi_gre_3_3_3_Romeo_VoxelQuality", "voxelquality"],
+    ["clearswi_gre_3_3_3_Aspire_M", "combined_mag"],
+  ];
+  for (const [stem, id] of cases) {
+    it(`${stem} -> ${id}`, () => {
+      expect(matchKind(stem)?.id).toBe(id);
+    });
+  }
+
+  it("keeps the inputs the sensitivity-correction checkbox depends on distinct", () => {
+    // The checkbox appears only when a field is recoverable: either the exported
+    // _sensitivity_field, or the EchoCombined + sensitivity_corrected_mag pair.
+    // "sensitivity_corrected_mag" also CONTAINS "sensitivity", so a leftmost match
+    // would collapse the two and lose the pair.
+    expect(matchKind("x_sensitivity_field")?.id).toBe("sensitivity");
+    expect(matchKind("x_sensitivity_corrected_mag")?.id).toBe(
+      "sensitivity_corrected_mag",
+    );
+  });
+});
+
+describe("per-echo magnitude candidates for the recompute", () => {
+  // The recompute needs a per-echo magnitude that shares a lineage with the
+  // sensitivity field. Under PNAC that is the SIEMENS PRODUCT magnitude, not
+  // _Aspire_M: the product sits downstream of PreScanNormalize where _Aspire_M
+  // sits upstream (its RSS/_EchoCombined spread is far larger). So the product
+  // magnitude has to be offered as a candidate at all - it previously was not,
+  // which is why the correction could never be right on those folders.
+  it("offers both the ASPIRE and the product magnitude", () => {
+    const ids = OUTPUT_CATALOG.filter(
+      (k) => k.recomputeInput === "magnitude",
+    ).map((k) => k.id);
+    expect(ids).toContain("combined_mag");
+    expect(ids).toContain("product_mag");
+  });
+
+  it("keeps the corrected magnitude out of that role", () => {
+    // _sensitivity_corrected_mag is already combined AND corrected; feeding it
+    // in as a per-echo input would double-count both steps.
+    const cm = OUTPUT_CATALOG.find((k) => k.id === "sensitivity_corrected_mag");
+    expect(cm?.recomputeInput).toBe("correctedMag");
   });
 });

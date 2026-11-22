@@ -52,14 +52,28 @@ export interface OutputKind {
   /** When set, this output can feed the live recomputation panel: the 4D
    *  per-echo magnitude (`magnitude`), the phase used for the mask
    *  (`filteredPhase` = the pre-tanh high-pass-filtered combined phase, preferred;
-   *  `phase` = the raw combined phase, used only as a fallback), or the pair used
-   *  to recover the coil-sensitivity field (`echoCombined` / `correctedMag`). */
+   *  `phase` = the raw combined phase, used only as a fallback), the recon's own
+   *  coil-sensitivity field (`sensitivityField`, preferred when exported), or the
+   *  pair it can otherwise be recovered from (`echoCombined` / `correctedMag`). */
   recomputeInput?:
     | "magnitude"
     | "phase"
     | "filteredPhase"
+    | "sensitivityField"
     | "echoCombined"
-    | "correctedMag";
+    | "correctedMag"
+    // The production phase-mask set. These four
+    // carry the products of the recon's SPATIAL stages, which the viewer is not
+    // allowed to recompute: the ROMEO voxelquality and its two thresholds, and
+    // the soft-relaxation weight. With them the viewer reproduces the shipped
+    // phase mask exactly instead of approximating its scale from the magnitude.
+    | "voxelQuality"
+    | "estimatorMask"
+    | "displayMask"
+    | "relaxWeight"
+    | "phaseTrustWeight"
+    | "weightVq"
+    | "weightKeepDark";
 }
 
 // Order matters: longer / more specific postfixes come before the prefixes
@@ -116,6 +130,72 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     recomputeInput: "filteredPhase",
   },
   {
+    // ICE relaxation-weight export. The soft-relaxation weight `w`, in exactly the state the
+    // recon's own blend consumes (after the clustering gate, the outside-mask
+    // override, the smoothing and the clamp), scaled by a fixed 4095 with the
+    // matching RescaleSlope. `w == 1` everywhere means "no relaxation applied" -
+    // the series is emitted unconditionally so that "off" is distinguishable
+    // from "not exported". Must precede `clearswi` (its name contains
+    // `_clear_swi`).
+    id: "clearswi_relaxation_weight",
+    label: "CLEAR-SWI relaxation weight",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_clear_swi_relaxation_weight", "_relaxation_weight"],
+    exact: ["relaxation_weight", "relaxweight", "vq_soft_weight"],
+    requirement: "Needs the relaxation-weight export (ICE only)",
+    recomputeInput: "relaxWeight",
+  },
+  {
+    // The phase-reliability term of the relaxation weight, on its own.
+    // Its sibling is `_Romeo_KeepDarkWeight`, deliberately NOT
+    // `_Romeo_WeightKeepDark`: under tail truncation the latter would collapse
+    // into `_Romeo_WeightVq`'s stem and the two terms would swap, which
+    // `collect_dicom.py` (and this classifier) would then have to guess between.
+    // Naming them apart at the head removes the ambiguity instead of arbitrating
+    // it. Both still resolve down to 8 surviving characters.
+    id: "weight_vq",
+    label: "Relaxation term: phase reliability",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_romeo_weightvq", "_weight_vq"],
+    exact: ["weightvq", "weight_vq", "w_vq"],
+    requirement: "Needs the relaxation-term exports",
+    recomputeInput: "weightVq",
+  },
+  {
+    // The magnitude gate, on its own. High where the magnitude is LOW, i.e.
+    // where darkness is genuine dropout that must be preserved.
+    id: "weight_keepdark",
+    label: "Relaxation term: magnitude gate",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_romeo_keepdarkweight", "_keepdark_weight"],
+    exact: ["keepdarkweight", "keepdark_weight", "w_keepdark"],
+    requirement: "Needs the relaxation-term exports",
+    recomputeInput: "weightKeepDark",
+  },
+  {
+    // ICE `PhaseTrustWeight`: the UNGATED soft-relaxation weight,
+    // `max(w_vq, w_keepdark)`, before the clustering gate is applied. It depends
+    // on neither the tanh scale nor the scaling strength, which is exactly why
+    // it is worth having: the gated weight next door is only valid at the
+    // strength the run used, while this one lets the viewer offer "Strong" and
+    // re-derive "Balanced" at any strength.
+    id: "phase_trust_weight",
+    label: "Phase-trust weight (ungated)",
+    group: "CLEAR-SWI steps",
+    role: "quantitative",
+    defaultColormap: "viridis",
+    patterns: ["_romeo_phasetrustweight", "_phase_trust_weight", "_phasetrustweight"],
+    exact: ["phase_trust_weight", "phasetrustweight", "w_pre"],
+    requirement: "Needs an ICE export of PhaseTrustWeight",
+    recomputeInput: "phaseTrustWeight",
+  },
+  {
     id: "clearswi",
     label: "CLEAR-SWI",
     group: "CLEAR-SWI steps",
@@ -152,8 +232,11 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     recomputeInput: "correctedMag",
   },
   {
-    // CLEAR-SWI.jl `writesteps` only. The smooth coil-sensitivity (receive bias)
-    // field that is divided out of the echo-combined magnitude.
+    // The smooth coil-sensitivity (receive bias) field that is divided out of the
+    // echo-combined magnitude. CLEAR-SWI.jl `writesteps` always has it; ICE exports
+    // it with the sensitivity-field export. When present it is used DIRECTLY instead of the
+    // echoCombined/correctedMag ratio, which only recovers the same field while
+    // both of those descend from the same magnitude - see `sensitivityFactor`.
     id: "sensitivity",
     label: "Coil sensitivity field",
     group: "CLEAR-SWI steps",
@@ -161,6 +244,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "viridis",
     patterns: ["_sensitivity_field"],
     exact: ["sensitivity", "sensitivity_field"],
+    recomputeInput: "sensitivityField",
   },
   {
     // CLEAR-SWI.jl `writesteps` only: the brain mask the high-pass smoother and
@@ -210,6 +294,12 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "gray",
     patterns: [],
     requirement: "Siemens product recon (ImageType M)",
+    // A recompute candidate, not just something to look at. Under PNAC this is
+    // the per-echo magnitude that shares a lineage with the sensitivity field:
+    // it sits DOWNSTREAM of PreScanNormalize, where _Aspire_M sits upstream.
+    // RSS / _EchoCombined varies far less here than for _Aspire_M. Which one gets used is decided from that
+    // ratio at load time, never by the user - see pickMagnitude in the worker.
+    recomputeInput: "magnitude",
   },
   {
     id: "product_phase",
@@ -301,12 +391,32 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     exact: ["lapunwrapped"],
   },
   {
+    // ICE estimator-mask export / Julia `estimator_mask`: voxelquality > 0.40, the mask the
+    // tanh scale is measured over. Distinct from the 0.15 display mask below and
+    // NOT interchangeable with it - measuring the scale over the display mask
+    // moves `m` substantially. Listed before `romeo_mask` so the
+    // longer, more specific postfix is preferred.
+    id: "romeo_estimator_mask",
+    label: "ROMEO estimator mask (0.40)",
+    group: "Phase / field maps",
+    role: "mask",
+    defaultColormap: "gray",
+    patterns: ["_romeo_estimator_mask", "_estimator_mask"],
+    exact: ["estimator_mask", "estimatormask"],
+    requirement: "Needs the estimator-mask export",
+    recomputeInput: "estimatorMask",
+  },
+  {
+    // ICE display-mask option (on by default): voxelquality > 0.15, the DISPLAY mask.
+    // Outside it the phase mask is forced to the neutral 1.0 so out-of-brain
+    // phase cannot modulate the SWI background.
     id: "romeo_mask",
-    label: "ROMEO mask",
+    label: "ROMEO mask (display, 0.15)",
     group: "Phase / field maps",
     role: "mask",
     defaultColormap: "gray",
     patterns: ["_romeo_mask"],
+    recomputeInput: "displayMask",
   },
   {
     // CLEAR-SWI.jl `writesteps`: the PER-ECHO unwrapped phase (4D). Deliberately
@@ -337,6 +447,9 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     exact: ["filteredphase"],
   },
   {
+    // ICE voxelquality export / Julia `voxelquality`. The RAW (unsmoothed, unthresholded)
+    // ROMEO voxelquality, which is the weight of the tanh scale's weighted median
+    // - deliberately not the relaxation's phase-trust weight.
     id: "voxelquality",
     label: "Voxel quality (ROMEO)",
     group: "Phase / field maps",
@@ -344,6 +457,8 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "viridis",
     patterns: ["_voxelquality"],
     exact: ["vq", "voxelquality"],
+    requirement: "Needs the voxelquality export",
+    recomputeInput: "voxelQuality",
   },
   {
     // The thresholded `vq` map, used as the brain mask on the voxelquality
@@ -393,6 +508,11 @@ export const OUTPUT_CATALOG: OutputKind[] = [
 export interface DicomMeta {
   /** ImageType (0008,0008), e.g. `["ORIGINAL","PRIMARY","M","ND","SWI"]`. */
   imageType?: string[];
+  /** dcm2niix's `ImageTypeText`: the FULL image-type text, before the Enhanced
+   *  MR conversion collapses element 4 to `NONE`. This is where ICE's
+   *  `STRENGTH_<n>` token survives - the scaling strength really does reach the
+   *  viewer. */
+  imageTypeText?: string[];
   seriesDescription?: string;
   protocolName?: string;
   echoTime?: number;
@@ -688,7 +808,103 @@ const JULIA_STEM_ROLE: Record<string, OutputKind["recomputeInput"]> = {
   combined_magnitude: "echoCombined",
   combinedphase: "filteredPhase",
   combined_phase: "filteredPhase",
+  // CLEAR-SWI.jl thresholds the voxelquality ONCE, at 0.40, and uses the result
+  // in both mask roles. Its `vq_mask` is therefore ICE's estimator
+  // mask; there is no separate 0.15 display mask on that side.
+  vq_mask: "estimatorMask",
+  vqmask: "estimatorMask",
+  estimator_mask: "estimatorMask",
 };
+
+/**
+ * The ICE scaling strength as recorded on the filtered-phase
+ * series' image type.
+ *
+ * ICE appends it as an `ImageTypeValue4` element, `STRENGTH_15`. The standard
+ * DICOM `ImageType` element 4 collapses to `NONE` in Enhanced MR conversion -
+ * which is why this was long believed lost - but dcm2niix also emits the
+ * untouched text as `ImageTypeText`, and the token survives there. dcm2niix
+ * splits on underscores, so it arrives either as one `STRENGTH_15` token or as
+ * the pair `"STRENGTH", "15"`; both forms are accepted.
+ *
+ * Returned in ICE units. Null when the token is absent, which is the normal case
+ * for any series other than the filtered phase.
+ */
+export function strengthFromImageType(tokens?: string[]): number | null {
+  if (!tokens) return null;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = String(tokens[i]).trim();
+    const joined = /^strength[_-]?(\d+(?:\.\d+)?)$/i.exec(t);
+    if (joined) {
+      const v = Number(joined[1]);
+      if (Number.isFinite(v) && v > 0) return v;
+    }
+    if (/^strength$/i.test(t) && i + 1 < tokens.length) {
+      const v = Number(String(tokens[i + 1]).trim());
+      if (Number.isFinite(v) && v > 0) return v;
+    }
+  }
+  return null;
+}
+
+/**
+ * The relaxation mode the run used, from the same
+ * `ImageTypeText` the strength travels in - ICE tags the series `RELAX_<n>`.
+ *
+ * It matters because the weight exports are not mode-neutral: a
+ * relaxation mode = 4 run exports the ALREADY extent-gated magnitude term as
+ * `_Romeo_KeepDarkWeight`, so previewing "Extended" from such a folder would gate
+ * an already-gated term. A relaxation-off run is the cleanest source of all - the
+ * exported phase mask is pure tanh with nothing baked in.
+ *
+ * Returned as the raw relaxation mode value (1 = off, 2 = balanced, 3 = strong,
+ * 4 = extent-gated). Null when no series carries the token.
+ */
+export function relaxationFromImageType(tokens?: string[]): number | null {
+  if (!tokens) return null;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = String(tokens[i]).trim();
+    const joined = /^relax[_-]?(\d+)$/i.exec(t);
+    if (joined) {
+      const v = Number(joined[1]);
+      if (Number.isFinite(v) && v >= 1 && v <= 4) return v;
+    }
+    if (/^relax$/i.test(t) && i + 1 < tokens.length) {
+      const v = Number(String(tokens[i + 1]).trim());
+      if (Number.isFinite(v) && v >= 1 && v <= 4) return v;
+    }
+  }
+  return null;
+}
+
+/**
+ * Read the phase scaling strength out of a CLEAR-SWI.jl `settings_swi.txt`.
+ *
+ * The strength is the one input to the phase mask that is not carried by the
+ * voxels, and defaulting it rescales the tanh (a protocol's strength can be far
+ * from ICE's own default of 40, which changes the contrast severalfold). On the
+ * Julia side `saveconfiguration` writes it out, so it can simply be read.
+ *
+ * Two layouts are in the wild - `saveconfiguration`'s `key: value` and the
+ * parity harness's annotated `key = 1.5   (ICE scaling strength = 15)` - so both separators
+ * are accepted and the first number after them is taken. The value returned is
+ * in JULIA units (ICE's over ten); the annotation, when present, is ignored
+ * rather than trusted, since only the leading number is the setting itself.
+ */
+export async function readJuliaStrength(files: File[]): Promise<number | null> {
+  const f = files.find((x) => normalize(x.name) === "settings_swi.txt");
+  if (!f) return null;
+  let text: string;
+  try {
+    text = await f.text();
+  } catch {
+    return null;
+  }
+  const m = /phase_scaling_strength\s*[:=]\s*(-?\d+(?:\.\d+)?)/i.exec(text);
+  if (!m) return null;
+  const v = Number(m[1]);
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
 
 /**
  * True when the selection looks like a CLEAR-SWI.jl `writesteps` folder. The
@@ -780,4 +996,93 @@ export function classify(
     }
     return { file, stem, kind };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Units
+// ---------------------------------------------------------------------------
+// What the voxel values MEAN once `scl_slope`/`scl_inter` have been applied.
+//
+// Every entry below was read off real ICE exports (the per-frame
+// PixelValueTransformationSequence of the DICOM, which is where ICE puts the
+// rescale -- NOT the shared functional group) and cross-checked against the
+// recon stage that writes it. `RescaleType` is `US` (unspecified) on every series,
+// so DICOM itself declares no units and this table is the only place that knows.
+//
+// The honest default is `null`: many ICE outputs are display codes on 0-4095
+// with `RescaleSlope = 1`, and calling those "a.u." in a colorbar is more
+// informative than inventing a unit. A `note` is shown under the colorbar when
+// the scaling carries a caveat worth stating at the point of use.
+export interface OutputUnits {
+  /** Unit symbol for the colorbar caption, or null when the values carry no
+   *  physical unit. */
+  unit: string | null;
+  /** One-line caveat about the scaling, shown under the colorbar. */
+  note?: string;
+}
+
+export const OUTPUT_UNITS: Record<string, OutputUnits> = {
+  // --- genuinely physical -------------------------------------------------
+  // slope 1000/4096, intercept -500: raw 0-4095 spans exactly +/- the B0 range setting.
+  romeo_b0: { unit: "Hz", note: "full scale is ± the B0 range setting, ±500 Hz by default" },
+  // The recon sets RescaleSlope = 1/10 and documents "original value in Hz",
+  // i.e. a rate in s^-1.
+  r2star: { unit: "1/s" },
+  // The recon sets RescaleSlope = 1000/2e4, "value in s, times 1000 -> ms".
+  t2star: { unit: "ms" },
+  // slope 2pi/4096*... -> measured slope 0.0153398, intercept -31.4159 = -10*pi.
+  romeo_p: { unit: "rad" },
+
+  // --- dimensionless, but genuinely normalised ----------------------------
+  // All four carry RescaleSlope = 1/4095, so they arrive as true 0-1 fractions.
+  voxelquality: { unit: null, note: "dimensionless, 0-1" },
+  clearswi_relaxation_weight: { unit: null, note: "dimensionless, 0-1" },
+  weight_vq: { unit: null, note: "dimensionless, 0-1" },
+  weight_keepdark: { unit: null, note: "dimensionless, 0-1" },
+  phase_trust_weight: { unit: null, note: "dimensionless, 0-1" },
+  romeo_mask: { unit: null, note: "binary 0/1" },
+  romeo_estimator_mask: { unit: null, note: "binary 0/1" },
+  voxelquality_mask: { unit: null, note: "binary 0/1" },
+  phase_brain_mask: { unit: null, note: "binary 0/1" },
+
+  // --- phase that is NOT in radians ---------------------------------------
+  // The recon writes RescaleSlope = 2, RescaleIntercept = -4096 for these,
+  // so the scaled value spans +/-4096 representing +/-pi. Multiply by pi/4096 for
+  // radians. Deliberately not labelled "rad": that would be wrong by 4096/pi.
+  combined_phase: { unit: null, note: "Siemens phase codes: ±4096 ≙ ±π rad" },
+  product_phase: { unit: null, note: "Siemens phase codes: ±4096 ≙ ±π rad" },
+  uncorrected_phase: { unit: null, note: "Siemens phase codes: ±4096 ≙ ±π rad" },
+
+  // --- voxel-count scaling ---------------------------------------------------
+  // The exported values are the true radians multiplied by the voxel count
+  // (nx*ny*nz).
+  laplacian: {
+    unit: null,
+    note: "scaled by the voxel count — divide by nx·ny·nz for rad",
+  },
+
+  // --- adaptive or relative scalings --------------------------------------
+  // RescaleSlope is set per volume from the data, so the numbers are comparable
+  // within one volume and not across volumes.
+  clearswi_filtered_phase: { unit: null, note: "per-volume adaptive scaling" },
+  sensitivity: { unit: null, note: "relative gain, normalised per volume" },
+  sensitivity_corrected_mag: { unit: null, note: "normalised per volume" },
+
+  // --- display codes -------------------------------------------------------
+  // RescaleSlope = 1, so these arrive as the raw 0-4095 display range.
+  m0: { unit: null, note: "display codes 0-4095 (ICE exports M0 with no rescale)" },
+  qmetric: { unit: null, note: "display codes 0-4095" },
+  clearswi_phasemask: { unit: null, note: "display codes 0-4095 (divide by 4095 for 0-1)" },
+};
+
+/** Units for a classified output, or null when the catalogue has no entry. */
+export function unitsFor(kind: OutputKind | null | undefined): OutputUnits | null {
+  if (!kind) return null;
+  return OUTPUT_UNITS[kind.id] ?? null;
+}
+
+/** Whether an output is quantitative enough to deserve a colorbar. */
+export function wantsColorbar(kind: OutputKind | null | undefined): boolean {
+  if (!kind) return false;
+  return kind.role === "quantitative" || kind.role === "fieldmap";
 }
