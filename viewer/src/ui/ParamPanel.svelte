@@ -222,6 +222,7 @@
   const PHASE_TYPES: { value: PhaseScalingType; label: string }[] = [
     { value: "tanh", label: "tanh" },
     { value: "negativetanh", label: "negative tanh" },
+    { value: "symmetrictanh", label: "symmetric tanh" },
     { value: "positive", label: "positive" },
     { value: "negative", label: "negative" },
     { value: "triangular", label: "triangular" },

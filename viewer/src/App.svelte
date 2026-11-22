@@ -62,6 +62,8 @@
   let availableColormaps = $state<string[]>([]);
   let colormapOverride = $state(""); // "" = use the output's default
   let smooth = $state(false);
+  let radiological = $state(true);
+  let datasetId = $state(0);
   let location = $state<PickedLocation | null>(null);
   // Viewer layout: default to the axial-hero multiplanar (transversal large).
   let view = $state<ViewMode>("multi");
@@ -387,6 +389,7 @@
 
     folderName = files[0].webkitRelativePath.split("/")[0] ?? "(root)";
     // Reset everything.
+    datasetId++;
     outputs = [];
     selectedKey = null;
     activeFile = null;
@@ -817,6 +820,16 @@
         >
           SMOOTH
         </button>
+        <button
+          type="button"
+          class="toggle-btn"
+          class:active={radiological}
+          aria-pressed={radiological}
+          onclick={() => (radiological = !radiological)}
+          title="Radiological convention: patient left on screen right (off = neurological)"
+        >
+          RADIOLOGICAL
+        </button>
       </div>
       <div class="canvas-wrap">
         <BrainView
@@ -825,6 +838,8 @@
           colormap={effectiveColormap}
           {smooth}
           {view}
+          {radiological}
+          dataset={datasetId}
           autoscale={viewRecomputed && recomputed !== null}
           showColorbar={activeIsQuantitative}
           onColormaps={(names) => (availableColormaps = [...names].sort())}

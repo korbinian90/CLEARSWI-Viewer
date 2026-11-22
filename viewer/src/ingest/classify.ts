@@ -144,7 +144,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "viridis",
     patterns: ["_clear_swi_relaxation_weight", "_relaxation_weight"],
     exact: ["relaxation_weight", "relaxweight", "vq_soft_weight"],
-    requirement: "Needs the relaxation-weight export (ICE only)",
+    requirement: "Needs the All Viewer Outputs export (ICE only)",
     recomputeInput: "relaxWeight",
   },
   {
@@ -162,7 +162,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "viridis",
     patterns: ["_romeo_weightvq", "_weight_vq"],
     exact: ["weightvq", "weight_vq", "w_vq"],
-    requirement: "Needs the relaxation-term exports",
+    requirement: "Needs the All Viewer Outputs export",
     recomputeInput: "weightVq",
   },
   {
@@ -175,7 +175,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "viridis",
     patterns: ["_romeo_keepdarkweight", "_keepdark_weight"],
     exact: ["keepdarkweight", "keepdark_weight", "w_keepdark"],
-    requirement: "Needs the relaxation-term exports",
+    requirement: "Needs the All Viewer Outputs export",
     recomputeInput: "weightKeepDark",
   },
   {
@@ -403,7 +403,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     defaultColormap: "gray",
     patterns: ["_romeo_estimator_mask", "_estimator_mask"],
     exact: ["estimator_mask", "estimatormask"],
-    requirement: "Needs the estimator-mask export",
+    requirement: "Needs the All Viewer Outputs export",
     recomputeInput: "estimatorMask",
   },
   {
