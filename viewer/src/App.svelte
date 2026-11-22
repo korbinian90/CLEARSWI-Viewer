@@ -4,14 +4,30 @@
   // present, the right panel drives a live client-side SWI recomputation.
   import {
     classify,
+    detectJuliaWritesteps,
+    readJuliaStrength,
+    relaxationFromImageType,
+    strengthFromImageType,
     OUTPUT_CATALOG,
     OUTPUT_GROUPS,
+    unitsFor,
+    wantsColorbar,
     type ClassifiedOutput,
     type OutputKind,
+    type OutputUnits,
     type DicomMeta,
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
-  import { type SwiParams } from "./processing/swi";
+  import {
+    groupDicomSeries,
+    orderForDisplay,
+    type DicomSeries,
+  } from "./ingest/dicomSeries";
+  import {
+    DEFAULT_SWI_PARAMS,
+    type ProductionStatus,
+    type SwiParams,
+  } from "./processing/swi";
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, {
     type PickedLocation,
@@ -64,31 +80,45 @@
   let activeFile = $state<File | null>(null);
   let activeName = $state("");
   let activeDefaultColormap = $state("gray");
+  /** Units of the active output, or null when it carries none. */
+  let activeUnits = $state<OutputUnits | null>(null);
+  /** Whether the active output earns a colorbar (quantitative / field map). */
+  let activeIsQuantitative = $state(false);
+  /** [cal_min, cal_max] NiiVue is displaying, reported back by BrainView. */
+  let activeRange = $state<[number, number] | null>(null);
+
+  // ---- staged DICOM conversion ---------------------------------------------
+  /** Series held back from the first paint, converted in the background. */
+  let pendingSeries: DicomSeries[] = [];
+  /** Progress of that background pass, or null when idle. */
+  let converting = $state<{ done: number; total: number } | null>(null);
+  /** Header metadata accumulated across every series converted so far. */
+  let dicomMetaAll = $state<Map<string, DicomMeta>>(new Map());
 
   const effectiveColormap = $derived(colormapOverride || activeDefaultColormap);
 
   // ---- recomputation state -------------------------------------------------
-  let params = $state<SwiParams>({
-    magCombine: "SNR",
-    echoIndex: 0,
-    // CLEAR-SWI defaults: the recon always softplus-scales and
-    // projects 8 slices, so the out-of-the-box recompute matches `_CLEAR-SWI`.
-    softplus: true,
-    phaseStrength: 4,
-    phaseType: "tanh",
-    mipSlices: 8,
-    // On by default: when the sensitivity field is recoverable, reproduce the
-    // recon's corrected magnitude. A no-op when no field is available.
-    correctSensitivity: true,
-  });
+  let params = $state<SwiParams>({ ...DEFAULT_SWI_PARAMS });
+  /** Provenance of the folder, and the settings it declares. */
+  let juliaFolder = $state(false);
+  let declaredStrength = $state<number | null>(null);
+  /** The relaxation mode of the loaded run, from its `RELAX_<n>` tag. */
+  let sourceRelaxation = $state<number | null>(null);
   // View the recomputed result whenever the "Recompute SWI" sidebar panel is the
   // open one; "Load image" open means view the selected loaded output. (Replaces
   // the old explicit "View recomputed result" checkbox.)
   const viewRecomputed = $derived(openPanel === "recompute");
   let showMip = $state(false);
+  /** Render the phase mask itself instead of the SWI (the thing the strength
+   *  slider actually acts on, so it is worth being able to look at directly). */
+  let showMask = $state(false);
   let computing = $state(false);
 
-  let recomputed = $state<{ file: File; showMip: boolean } | null>(null);
+  let recomputed = $state<{
+    file: File;
+    showMip: boolean;
+    maskOnly: boolean;
+  } | null>(null);
 
   // The recompute pipeline runs in a Web Worker (recompute.worker.ts) so the
   // ~2s compute never blocks the UI. The worker reference is a plain (non-$state)
@@ -99,9 +129,42 @@
   // True once the worker has recovered a sensitivity field from the
   // echo-combined + sensitivity-corrected magnitude pair.
   let workerHasField = $state(false);
+  // The resolved production state (tanh scale, where it came from, whether the
+  // relaxation weight is present and does anything), reported by the worker on
+  // "ready" so the panel can state it rather than let the user assume.
+  let workerProduction = $state<ProductionStatus | null>(null);
   // Monotonic id so stale results (superseded by a newer parameter change) are
   // ignored when they arrive.
   let recomputeToken = 0;
+
+  /** ICE's scaling strength, read off the filtered-phase series' image type. The
+   *  filtered phase is the only series that carries it, so the lookup is by
+   *  recompute role rather than over every sidecar. */
+  function iceDeclaredStrength(
+    classified: ClassifiedOutput[],
+    meta: Map<string, DicomMeta> | undefined,
+  ): number | null {
+    for (const o of classified) {
+      if (o.kind?.recomputeInput !== "filteredPhase") continue;
+      const s = strengthFromImageType(meta?.get(o.file.name)?.imageTypeText);
+      if (s != null) return s;
+    }
+    return null;
+  }
+
+  /** The relaxation mode the loaded run used. Unlike the strength, the tag is
+   *  not tied to one series, so every sidecar is checked and the first answer
+   *  taken - they all describe the same reconstruction. */
+  function iceSourceRelaxation(
+    classified: ClassifiedOutput[],
+    meta: Map<string, DicomMeta> | undefined,
+  ): number | null {
+    for (const o of classified) {
+      const m = relaxationFromImageType(meta?.get(o.file.name)?.imageTypeText);
+      if (m != null) return m;
+    }
+    return null;
+  }
 
   function teardownWorker() {
     if (worker) {
@@ -111,6 +174,7 @@
     workerReady = false;
     workerNt = 0;
     workerHasField = false;
+    workerProduction = null;
   }
 
   function handleWorkerMessage(e: MessageEvent) {
@@ -118,6 +182,15 @@
     if (m.type === "ready") {
       workerNt = m.nt;
       workerHasField = !!m.hasField;
+      workerProduction = m.production ?? null;
+      // Open on the strength the recon actually ran with, so the first thing
+      // shown is what the scanner produced and the slider moves away from it
+      // rather than toward it. The slider is in CLEAR-SWI.jl units, ICE's / 10.
+      const shipped = workerProduction?.strength;
+      if (shipped != null && shipped > 0) {
+        params.phaseStrength =
+          workerProduction?.convention === "julia" ? shipped : shipped / 10;
+      }
       workerReady = true;
       preparing = false;
     } else if (m.type === "result") {
@@ -125,9 +198,14 @@
       recomputed = {
         file: new File(
           [m.niftiBuffer],
-          m.showMip ? "recomputed_CLEAR-SWI_mIP.nii" : "recomputed_CLEAR-SWI.nii",
+          m.maskOnly
+            ? "recomputed_CLEAR-SWI_phasemask.nii"
+            : m.showMip
+              ? "recomputed_CLEAR-SWI_mIP.nii"
+              : "recomputed_CLEAR-SWI.nii",
         ),
         showMip: m.showMip,
+        maskOnly: !!m.maskOnly,
       };
       computing = false;
     } else if (m.type === "error") {
@@ -153,12 +231,22 @@
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  const magInputItem = $derived.by(() => {
+  /** Every per-echo magnitude that could feed the recompute, best guess first.
+   *  _Aspire_M is preferred when present; the Siemens product magnitude is the
+   *  fallback the worker switches to when the field turns out to belong to it
+   *  (PNAC). The choice is made from the data, never by the user. */
+  const MAG_PREFERENCE = ["combined_mag", "input_mag_echoes", "product_mag"];
+  const magCandidates = $derived.by(() => {
+    const found: ClassifiedOutput[] = [];
     for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "magnitude") return o;
+      if (o.kind?.recomputeInput === "magnitude") found.push(o);
     }
-    return null;
+    return found.sort(
+      (a, b) =>
+        MAG_PREFERENCE.indexOf(a.kind!.id) - MAG_PREFERENCE.indexOf(b.kind!.id),
+    );
   });
+  const magInputItem = $derived(magCandidates[0] ?? null);
   // Phase for the mask: prefer the pre-tanh high-pass-filtered combined phase
   // (`filteredPhase`), which reproduces the recon's phase mask. Fall back to the
   // raw combined phase (`phase`, e.g. _Aspire_P) only when no filtered phase was
@@ -177,6 +265,16 @@
   });
   const phaseInputItem = $derived(filteredPhaseItem ?? combinedPhaseItem);
   const phaseIsFiltered = $derived(filteredPhaseItem !== null);
+  // The recon's own coil-sensitivity field, when it exports one (CLEAR-SWI.jl
+  // always, ICE with the sensitivity-field export). Preferred over the pair below, which
+  // recovers the same field only while both of its inputs descend from the same
+  // magnitude - PNAC breaks that. See `sensitivityFactorFromField`.
+  const sensitivityFieldItem = $derived.by(() => {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === "sensitivityField") return o;
+    }
+    return null;
+  });
   // The pair that yields the coil-sensitivity field (field = echoCombined /
   // correctedMag). Both optional; when present, the worker recovers the field
   // and the recompute can apply it per echo before combining.
@@ -192,6 +290,27 @@
     }
     return null;
   });
+  // The production set: the products of the recon's spatial stages,
+  // which the viewer may not recompute. With them the phase mask is reproduced
+  // rather than approximated; without them the exploratory path still runs.
+  function byRole(role: NonNullable<OutputKind["recomputeInput"]>) {
+    for (const o of presentMap.values()) {
+      if (o.kind?.recomputeInput === role) return o;
+    }
+    return null;
+  }
+  const voxelQualityItem = $derived.by(() => byRole("voxelQuality"));
+  const estimatorMaskItem = $derived.by(() => byRole("estimatorMask"));
+  const displayMaskItem = $derived.by(() => byRole("displayMask"));
+  const relaxWeightItem = $derived.by(() => byRole("relaxWeight"));
+  const phaseTrustWeightItem = $derived.by(() => byRole("phaseTrustWeight"));
+  const weightVqItem = $derived.by(() => byRole("weightVq"));
+  const weightKeepDarkItem = $derived.by(() => byRole("weightKeepDark"));
+  // The shipped phase mask. Not a recompute input - it is the thing being
+  // reproduced - but inverting it recovers the tanh scale without a header.
+  const shippedMaskItem = $derived.by(
+    () => presentMap.get("clearswi_phasemask") ?? null,
+  );
   // Recompute is *available* (panel active) as soon as a magnitude + phase
   // input are classified - this needs no parsing. The heavy 4D parse + pipeline
   // build is deferred until the user first turns on "View recomputed result".
@@ -298,18 +417,35 @@
       // fall back to filename matching.
       let dicomMeta: Map<string, DicomMeta> | undefined;
       if (dicomFiles.length > 0) {
-        loadingMsg = `Converting ${dicomFiles.length} DICOM file${
-          dicomFiles.length === 1 ? "" : "s"
-        } to NIfTI…`;
-        const converted = await convertDicomFolder(dicomFiles);
-        if (converted.files.length === 0 && niftiFiles.length === 0) {
+        // STAGED CONVERSION. Converting the whole folder before rendering meant
+        // 60+ series of "Converting…" before the one image anybody wants first.
+        // The ICE export encodes the SeriesDescription in the filename, so the
+        // series split is known WITHOUT converting; convert the CLEAR-SWI series
+        // alone, render it, and bring the rest up in the background.
+        const series = orderForDisplay(groupDicomSeries(dicomFiles));
+        const head = series[0];
+        const rest = series.slice(1);
+        loadingMsg =
+          series.length > 1
+            ? `Converting ${head.stem}… (${rest.length} more to follow)`
+            : `Converting ${dicomFiles.length} DICOM file${
+                dicomFiles.length === 1 ? "" : "s"
+              } to NIfTI…`;
+        const converted = await convertDicomFolder(head.files);
+        if (converted.files.length === 0 && niftiFiles.length === 0 && rest.length === 0) {
           throw new Error(
             "dcm2niix produced no NIfTI output from the DICOM files.",
           );
         }
         dicomMeta = converted.meta;
+        dicomMetaAll = converted.meta;
         // Converted volumes first so they win as the default selection.
         niftiFiles = [...converted.files, ...niftiFiles];
+        // Queue the remainder; it starts after this handler has rendered.
+        pendingSeries = rest;
+      } else {
+        pendingSeries = [];
+        dicomMetaAll = new Map();
       }
 
       // `files` (not `niftiFiles`) as the provenance sample: CLEAR-SWI.jl's
@@ -321,13 +457,83 @@
         );
       }
       outputs = classified;
+      // The scaling strength is the one phase-mask input the voxels never carry.
+      // CLEAR-SWI.jl writes it into settings_swi.txt, so read it while the raw
+      // selection (which still holds non-NIfTI files) is in hand. On the ICE side
+      // it is recovered from the header instead (see `resolveProduction`).
+      juliaFolder = detectJuliaWritesteps(files);
+      // The scaling strength, from whichever side wrote it down. ICE records it
+      // on the filtered-phase series' image type (`STRENGTH_15`), which survives
+      // DICOM conversion in dcm2niix's `ImageTypeText` even though the standard
+      // ImageType element 4 collapses to NONE. CLEAR-SWI.jl writes it into
+      // settings_swi.txt instead, in Julia units.
+      declaredStrength = juliaFolder
+        ? await readJuliaStrength(files)
+        : iceDeclaredStrength(classified, dicomMeta);
+      sourceRelaxation = iceSourceRelaxation(classified, dicomMeta);
       selectedKey = defaultSelection();
       // Pre-decompress the smaller outputs in the background for fast switching.
       void preloadDecompressed(classified, token);
+      // Bring up the remaining DICOM series behind the first paint.
+      void convertRemainingSeries(token, files);
     } catch (e: unknown) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
       loading = false;
+    }
+  }
+
+  /**
+   * Convert the series that were held back from the first paint, one at a time,
+   * appending each to the output list as it lands.
+   *
+   * One series per dcm2niix call rather than one big call for the remainder:
+   * that is what makes the list fill in progressively instead of arriving in a
+   * single late lump, and it keeps any one failure contained to its own series.
+   *
+   * Not on-click-only, deliberately. The classifier's authoritative signal is
+   * the DICOM ImageType from the sidecar, which only exists AFTER conversion --
+   * a purely lazy list would have to label every unconverted entry from its
+   * filename and silently correct itself on click. Converting eagerly in the
+   * background keeps one source of truth, and because it runs in the dcm2niix
+   * worker it never blocks the UI. Clicking an output that has already landed is
+   * instant; the only wait is for one that has not been reached yet.
+   */
+  async function convertRemainingSeries(token: number, rawFiles: File[]) {
+    const queue = pendingSeries;
+    pendingSeries = [];
+    if (queue.length === 0) return;
+    converting = { done: 0, total: queue.length };
+    try {
+      for (const s of queue) {
+        if (token !== preloadToken) return; // a new folder was picked
+        try {
+          const c = await convertDicomFolder(s.files);
+          if (token !== preloadToken) return;
+          if (c.files.length > 0) {
+            // Merge this series' header metadata into the map the classifier
+            // already holds, then reclassify only the new files and append.
+            const meta = new Map(dicomMetaAll);
+            for (const [k, v] of c.meta) meta.set(k, v);
+            dicomMetaAll = meta;
+            const added = classify(c.files, meta, rawFiles);
+            outputs = [...outputs, ...added];
+            // The strength / relaxation the recompute panel needs live on the
+            // filtered-phase series, which is usually not the first one.
+            if (declaredStrength === null)
+              declaredStrength = iceDeclaredStrength(outputs, meta);
+            if (sourceRelaxation === null)
+              sourceRelaxation = iceSourceRelaxation(outputs, meta);
+            void preloadDecompressed(added, token);
+          }
+        } catch (e: unknown) {
+          // A series that will not convert must not take the rest down with it.
+          console.error(`series "${s.stem}" failed to convert:`, e);
+        }
+        converting = { done: converting.done + 1, total: converting.total };
+      }
+    } finally {
+      if (token === preloadToken) converting = null;
     }
   }
 
@@ -343,6 +549,15 @@
   // freezes the UI. The worker is reused while the folder is loaded.
   $effect(() => {
     if (!viewRecomputed || worker) return;
+    // Wait for the staged DICOM conversion to finish first. The worker is built
+    // ONCE from whatever inputs exist at that moment and never re-evaluates, so
+    // starting it mid-conversion silently locks in the inputs that happened to
+    // have landed: the coil-sensitivity field, EchoCombined and
+    // sensitivity_corrected_mag are usually not in the first series, so they
+    // arrive as undefined, hasField stays false and the sensitivity-correction
+    // checkbox never appears. Before the staged conversion this could not happen,
+    // because the whole folder was converted before anything rendered.
+    if (converting) return;
     const magItem = magInputItem;
     const phaseItem = phaseInputItem;
     if (!magItem || !phaseItem) return;
@@ -358,9 +573,22 @@
     w.postMessage({
       type: "init",
       magFile: magItem.file,
+      altMagFiles: magCandidates.slice(1).map((o) => o.file),
       phaseFile: phaseItem.file,
+      sensitivityFieldFile: sensitivityFieldItem?.file,
       echoCombinedFile: echoCombinedItem?.file,
       correctedMagFile: correctedMagItem?.file,
+      voxelQualityFile: voxelQualityItem?.file,
+      estimatorMaskFile: estimatorMaskItem?.file,
+      displayMaskFile: displayMaskItem?.file,
+      relaxWeightFile: relaxWeightItem?.file,
+      phaseTrustWeightFile: phaseTrustWeightItem?.file,
+      weightVqFile: weightVqItem?.file,
+      weightKeepDarkFile: weightKeepDarkItem?.file,
+      shippedMaskFile: shippedMaskItem?.file,
+      declaredStrength,
+      sourceRelaxation,
+      convention: juliaFolder ? "julia" : "ice",
     });
   });
 
@@ -374,7 +602,8 @@
   $effect(() => {
     if (!viewRecomputed || !workerReady) return;
     // Track every parameter so a change retriggers the effect.
-    const mip = showMip;
+    const maskOnly = showMask;
+    const mip = showMip && !maskOnly;
     const p: SwiParams = {
       magCombine: params.magCombine,
       echoIndex: params.echoIndex,
@@ -382,6 +611,11 @@
       phaseStrength: params.phaseStrength,
       phaseType: params.phaseType,
       correctSensitivity: params.correctSensitivity,
+      relaxation: params.relaxation,
+      relaxMethod: params.relaxMethod,
+      shellStrength: params.shellStrength,
+      shellSizeMm: params.shellSizeMm,
+      magnitudeGate: params.magnitudeGate,
       // Only read (depend on) mipSlices when the mIP view is active, so changing
       // it while viewing the SWI does not trigger a recompute.
       mipSlices: mip ? params.mipSlices : 0,
@@ -389,7 +623,13 @@
     computing = true;
     const handle = setTimeout(() => {
       const reqId = ++recomputeToken;
-      worker?.postMessage({ type: "compute", reqId, params: p, showMip: mip });
+      worker?.postMessage({
+        type: "compute",
+        reqId,
+        params: p,
+        showMip: mip,
+        maskOnly,
+      });
     }, 120);
     return () => clearTimeout(handle);
   });
@@ -398,20 +638,43 @@
   $effect(() => {
     if (viewRecomputed && recomputed) {
       activeFile = recomputed.file;
-      activeName = recomputed.showMip
-        ? "recomputed CLEAR-SWI mIP"
-        : "recomputed CLEAR-SWI";
+      activeName = recomputed.maskOnly
+        ? "recomputed CLEAR-SWI phase mask"
+        : recomputed.showMip
+          ? "recomputed CLEAR-SWI mIP"
+          : "recomputed CLEAR-SWI";
       activeDefaultColormap = "gray";
+      // A recomputed SWI is a derived composite with no physical unit, and the
+      // recomputed phase mask is a 0-1 weight. Neither is a measurement, so
+      // neither claims a unit.
+      activeUnits = recomputed.maskOnly
+        ? { unit: null, note: "dimensionless, 0-1" }
+        : null;
+      activeIsQuantitative = false;
       return;
     }
     const sel = resolveSelected(selectedKey);
     if (!sel) {
       activeFile = null;
+      activeUnits = null;
+      activeIsQuantitative = false;
       return;
     }
     activeFile = sel.file;
     activeName = sel.name;
     activeDefaultColormap = sel.kind?.defaultColormap ?? "gray";
+    activeUnits = unitsFor(sel.kind);
+    activeIsQuantitative = wantsColorbar(sel.kind);
+  });
+
+  // Colorbar caption. The range comes back from NiiVue (what the gradient
+  // actually spans), the unit from the catalogue.
+  const colorbarCaption = $derived.by(() => {
+    if (!activeIsQuantitative || !activeRange) return null;
+    const [lo, hi] = activeRange;
+    const u = activeUnits?.unit;
+    const span = `${formatVoxelValue(lo)} … ${formatVoxelValue(hi)}`;
+    return u ? `${span} ${u}` : span;
   });
 </script>
 
@@ -483,7 +746,14 @@
           onclick={() => (openPanel = "recompute")}
         >
           <span class="chevron">▾</span> Recompute SWI
-          {#if preparing}<span class="busy">preparing…</span>
+          {#if converting}
+            <!-- The recompute waits for every series, not just the displayed
+                 one: its inputs are built once and cannot pick up a late
+                 arrival. Say so rather than looking stalled. -->
+            <span class="busy"
+              >waiting for outputs… {converting.done}/{converting.total}</span
+            >
+          {:else if preparing}<span class="busy">preparing…</span>
           {:else if computing}<span class="busy">computing…</span>{/if}
         </button>
         {#if openPanel === "recompute"}
@@ -496,10 +766,12 @@
               phaseLabel={phaseInputItem?.kind?.label ?? null}
               {phaseIsFiltered}
               sensitivityAvailable={workerHasField}
+              production={workerProduction}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params
               bind:showMip
+              bind:showMask
             />
           </div>
         {/if}
@@ -510,6 +782,14 @@
     <main class="center">
       <div class="view-toolbar">
         <span class="name" title={activeName}>{activeName || "—"}</span>
+        {#if converting}
+          <!-- The first series is already on screen; this is the rest arriving. -->
+          <span
+            class="converting"
+            title="Remaining DICOM series are still converting. Outputs appear in the list as they land."
+            >loading {converting.done}/{converting.total}</span
+          >
+        {/if}
         <label class="cmap">
           View
           <select bind:value={view}>
@@ -546,9 +826,22 @@
           {smooth}
           {view}
           autoscale={viewRecomputed && recomputed !== null}
+          showColorbar={activeIsQuantitative}
           onColormaps={(names) => (availableColormaps = [...names].sort())}
           onLocation={(loc) => (location = loc)}
+          onRange={(lo, hi) => (activeRange = [lo, hi])}
         />
+        {#if colorbarCaption}
+          <!-- Caption for NiiVue's colorbar. NiiVue draws the gradient and its
+               tick numbers but knows nothing about units, so the unit and the
+               scaling caveat are added here. -->
+          <div class="colorbar-caption">
+            <span class="range">{colorbarCaption}</span>
+            {#if activeUnits?.note}
+              <span class="note">{activeUnits.note}</span>
+            {/if}
+          </div>
+        {/if}
       </div>
     </main>
   </div>
@@ -559,6 +852,9 @@
       <span class="stat">
         <span class="k">value</span>
         <span class="v big">{formatVoxelValue(location.value)}</span>
+        {#if activeUnits?.unit}
+          <span class="unit">{activeUnits.unit}</span>
+        {/if}
       </span>
       <span class="stat">
         <span class="k">voxel</span>
@@ -772,6 +1068,44 @@
     height: 72vh;
     min-height: 480px;
     position: relative;
+  }
+
+  /* Sits over the bottom-left of the canvas, clear of NiiVue's own colorbar
+     (which it draws along the bottom edge, right-aligned). pointer-events off so
+     it never steals a crosshair click. */
+  .colorbar-caption {
+    position: absolute;
+    left: 8px;
+    bottom: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    pointer-events: none;
+    font-size: 11px;
+    line-height: 1.35;
+    text-shadow: 0 1px 2px #000;
+  }
+  .colorbar-caption .range {
+    color: #e8e8e8;
+    font-variant-numeric: tabular-nums;
+  }
+  .colorbar-caption .note {
+    color: #9aa4ad;
+  }
+  .statusbar .unit {
+    margin-left: 4px;
+    color: #9aa4ad;
+    font-size: 12px;
+  }
+  .view-toolbar .converting {
+    margin-left: 8px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: #24303a;
+    color: #9ec5e8;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   @media (max-width: 1100px) {
     .canvas-wrap {

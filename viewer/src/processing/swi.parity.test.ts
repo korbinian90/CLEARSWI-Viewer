@@ -8,8 +8,8 @@
 //
 // These fixtures are 64-380 MB apiece and live outside the repo, so this file is
 // excluded from `npm test` and runs via `npm run test:parity`. It skips cleanly
-// when the folder is absent (CI, another machine). Point it elsewhere with
-// CLEARSWI_PARITY_DIR.
+// when the folder is absent (CI, another machine). Set CLEARSWI_PARITY_DIR to
+// the folder.
 //
 // Cropping is not an option: `softplusScale`'s quantile and the tanh mask's
 // median are global statistics over the whole volume, so a sub-volume changes

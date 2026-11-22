@@ -24,6 +24,20 @@ export interface NiftiVolume {
   headerBytes: Uint8Array;
   /** Source header endianness (NIfTI is virtually always little-endian). */
   littleEndian: boolean;
+  /** `scl_slope` / `scl_inter` as they stood in the header, BEFORE being applied
+   *  to `data`. Kept because the slope is not only a display scaling: on the
+   *  CLEAR-SWI filtered-phase series it carries the tanh scale itself
+   *  (`RescaleSlope = 3m/2048`, so `m = slope * 2048/3`), which is otherwise not
+   *  recoverable from the voxels. A slope of 0 means "unscaled" per the NIfTI
+   *  spec and is reported as such rather than coerced to 1. */
+  sclSlope: number;
+  sclInter: number;
+  /** Voxel size in mm, `pixdim[1..3]`. The relaxation's clustering gate is
+   *  specified in millimetres (ICE `SIGMA_DENS_MM`), so reproducing it needs the
+   *  physical spacing, not just the index grid. Zero/absent entries fall back to
+   *  1 mm so a header without pixdim degrades to voxel units rather than to a
+   *  zero-width kernel. */
+  pixdimMm: [number, number, number];
 }
 
 /** Wrap an image ArrayBuffer in the typed array matching the NIfTI datatype. */
@@ -86,6 +100,13 @@ export async function parseNifti(file: File): Promise<NiftiVolume> {
     nxyz: nx * ny * nz,
     headerBytes: new Uint8Array(buf.slice(0, 348)),
     littleEndian: header.littleEndian,
+    sclSlope: slope,
+    sclInter: inter,
+    pixdimMm: [
+      header.pixDims?.[1] > 0 ? header.pixDims[1] : 1,
+      header.pixDims?.[2] > 0 ? header.pixDims[2] : 1,
+      header.pixDims?.[3] > 0 ? header.pixDims[3] : 1,
+    ],
   };
 }
 

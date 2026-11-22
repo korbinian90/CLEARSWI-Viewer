@@ -150,6 +150,9 @@ export async function parseSidecar(file: File): Promise<DicomMeta> {
     const j = JSON.parse(await file.text());
     return {
       imageType: Array.isArray(j.ImageType) ? j.ImageType.map(String) : undefined,
+      imageTypeText: Array.isArray(j.ImageTypeText)
+        ? j.ImageTypeText.map(String)
+        : undefined,
       seriesDescription:
         typeof j.SeriesDescription === "string" ? j.SeriesDescription : undefined,
       protocolName:

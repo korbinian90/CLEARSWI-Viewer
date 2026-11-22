@@ -6,6 +6,7 @@ import {
   phaseToRadians,
   selectPhase,
   sensitivityFactor,
+  sensitivityFactorFromField,
   signalMask,
   softplusScale,
   SwiPipeline,
@@ -123,6 +124,54 @@ describe("sensitivityFactor", () => {
 
   it("truncates to the shorter of the two inputs", () => {
     expect(sensitivityFactor(arr(1, 2, 3), arr(1, 2)).length).toBe(2);
+  });
+});
+
+describe("sensitivityFactorFromField", () => {
+  it("normalises a constant field to 1", () => {
+    const f = sensitivityFactorFromField(arr(700, 700, 700, 700));
+    for (const v of f) expect(v).toBeCloseTo(1, 5);
+  });
+
+  it("inverts the field, up to the global scale", () => {
+    // Median of the field is 1.0, so the normalised factor is exactly 1/b.
+    const field = arr(0.5, 0.8, 1.0, 1.25, 2.0);
+    const f = sensitivityFactorFromField(field);
+    expect(pearson(f, [2, 1.25, 1, 0.8, 0.5])).toBeCloseTo(1, 6);
+    expect(f[2]).toBeCloseTo(1, 5);
+    expect(f[0]).toBeCloseTo(2, 5);
+  });
+
+  it("agrees with the ratio recovery when both are valid", () => {
+    // Same field, reached the two ways: directly, and as corrected/echoCombined
+    // where the recon divided that field out. They must give the same factor.
+    const field = arr(0.5, 0.8, 1.0, 1.25, 2.0);
+    const echoCombined = arr(1000, 1000, 1000, 1000, 1000);
+    const corrected = Float32Array.from(field, (b, i) => echoCombined[i] / b);
+    const a = sensitivityFactorFromField(field);
+    const b = sensitivityFactor(echoCombined, corrected);
+    for (let i = 0; i < a.length; i++) expect(a[i]).toBeCloseTo(b[i], 5);
+  });
+
+  it("assigns a neutral 1 below the signal floor", () => {
+    // Voxel 0 is far below 1e-3 of the 99th percentile: no correction, not a
+    // division blow-up.
+    const f = sensitivityFactorFromField(arr(0, 1000, 1000, 1000));
+    expect(f[0]).toBe(1);
+  });
+
+  it("never returns NaN or an infinity, even on an all-zero field", () => {
+    const f = sensitivityFactorFromField(arr(0, 0, 0));
+    for (const v of f) expect(Number.isFinite(v)).toBe(true);
+  });
+
+  it("bounds a divergent reciprocal", () => {
+    const f = sensitivityFactorFromField(arr(1000, 1000, 1000, 1000, 1.5));
+    for (const v of f) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(v).toBeLessThanOrEqual(32);
+      expect(v).toBeGreaterThanOrEqual(1 / 32);
+    }
   });
 });
 
@@ -347,6 +396,11 @@ describe("SwiPipeline", () => {
     phaseType: "tanh",
     mipSlices: 3,
     correctSensitivity: false,
+    relaxation: "off",
+    relaxMethod: "ice",
+    shellStrength: 0.8,
+    shellSizeMm: 10,
+    magnitudeGate: true,
     ...over,
   });
 
@@ -471,5 +525,68 @@ describe("SwiPipeline", () => {
       const out = p.computeSwi(params({ phaseType }));
       expect([...out].every(Number.isFinite)).toBe(true);
     }
+  });
+});
+
+describe("the recon's own echo combination", () => {
+  // _EchoCombined IS the recon's sum-of-squares over echoes. On the default SNR
+  // setting the viewer must use it rather than redo it: _EchoCombined x field
+  // reproduces ICE's _sensitivity_corrected_mag, while RSS(per-echo) x field
+  // does not and is not even on the same scale.
+  const N = 4;
+  const NXYZ = N * N * N;
+  const dims = [N, N, N, 2] as [number, number, number, number];
+  const mk = (fill: (s: number, e: number) => number) => {
+    const d = new Float32Array(NXYZ * 2);
+    for (let e = 0; e < 2; e++)
+      for (let s = 0; s < NXYZ; s++) d[e * NXYZ + s] = fill(s, e);
+    return { data: d, dims, nxyz: NXYZ };
+  };
+  const mag = mk((s, e) => (s + 1) * (e + 1));
+  const phase = mk((s) => Math.sin(s * 0.4) * 2);
+  const echoCombined = new Float32Array(NXYZ).fill(100);
+
+  const flat = (over: Partial<SwiParams> = {}): SwiParams => ({
+    magCombine: "SNR",
+    echoIndex: 0,
+    softplus: false,
+    phaseStrength: 0,
+    phaseType: "tanh",
+    mipSlices: 8,
+    correctSensitivity: false,
+    relaxation: "off",
+    relaxMethod: "ice",
+    shellStrength: 1,
+    shellSizeMm: 6,
+    magnitudeGate: true,
+    ...over,
+  });
+
+  it("uses _EchoCombined verbatim on the default SNR setting", () => {
+    const p = new SwiPipeline(mag, phase, null, null, echoCombined);
+    const out = p.computeSwi(flat());
+    for (let i = 0; i < 8; i++) expect(out[i]).toBeCloseTo(100, 4);
+  });
+
+  it("still applies the sensitivity correction to it", () => {
+    // ICE's corrected magnitude is _EchoCombined / field, so the factor must
+    // still multiply through - it is the correction, not a second combination.
+    const factor = new Float32Array(NXYZ).fill(2);
+    const p = new SwiPipeline(mag, phase, factor, null, echoCombined);
+    const out = p.computeSwi(flat({ correctSensitivity: true }));
+    for (let i = 0; i < 8; i++) expect(out[i]).toBeCloseTo(200, 4);
+  });
+
+  it("recomputes from the echoes for any other combine mode", () => {
+    // Anything but SNR is a deliberate deviation from what the recon did.
+    const p = new SwiPipeline(mag, phase, null, null, echoCombined);
+    const avg = p.computeSwi(flat({ magCombine: "average" }));
+    expect(avg[0]).not.toBeCloseTo(100, 4);
+  });
+
+  it("falls back to recombining when _EchoCombined was not exported", () => {
+    const p = new SwiPipeline(mag, phase);
+    const out = p.computeSwi(flat());
+    expect(out[0]).not.toBeCloseTo(100, 4);
   });
 });
