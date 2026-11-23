@@ -357,6 +357,17 @@ describe("productionPhaseMask", () => {
     expect(got[5]).toBe(1);
   });
 
+  it("builds negative tanh from the negated field", () => {
+    const got = productionPhaseMask(vol, status, {
+      iceStrength: shipped,
+      relaxation: "off" as const,
+      tanhType: "negativetanh",
+    });
+    const want = tanhPhaseMask(field.map((v) => -v), 2);
+    for (let i = 0; i < 4; i++) expect(got[i]).toBeCloseTo(want[i], 6);
+    expect(got[4]).toBe(1);
+  });
+
   it("applies the exported weight when the relaxation is on", () => {
     const off = productionPhaseMask(vol, status, {
       iceStrength: shipped,

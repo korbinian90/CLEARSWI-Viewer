@@ -598,7 +598,7 @@ describe("symmetric tanh", () => {
   it("adds the darkening of tanh and negative tanh", () => {
     const pos = tanhPhaseMask(x, 2.5);
     const neg = tanhPhaseMask(x.map((v) => -v), 2.5);
-    const sym = tanhPhaseMask(x, 2.5, true);
+    const sym = tanhPhaseMask(x, 2.5, "symmetrictanh");
     for (let i = 0; i < x.length; i++) {
       expect(sym[i]).toBeCloseTo(pos[i] + neg[i] - 1, 6);
       expect(sym[i]).toBeCloseTo(sym[x.length - 1 - i], 6);
