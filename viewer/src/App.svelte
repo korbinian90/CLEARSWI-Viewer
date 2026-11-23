@@ -28,6 +28,7 @@
   } from "./ingest/dicomSeries";
   import {
     DEFAULT_SWI_PARAMS,
+    isTanhType,
     type ProductionStatus,
     type SwiParams,
   } from "./processing/swi";
@@ -98,6 +99,7 @@
 
   // ---- recomputation state -------------------------------------------------
   let params = $state<SwiParams>({ ...DEFAULT_SWI_PARAMS });
+  let scalingTypeReset = $state(false);
   /** Provenance of the folder, and the settings it declares. */
   let juliaFolder = $state(false);
   let declaredStrength = $state<number | null>(null);
@@ -174,6 +176,7 @@
     workerNt = 0;
     workerHasField = false;
     workerProduction = null;
+    scalingTypeReset = false;
   }
 
   function handleWorkerMessage(e: MessageEvent) {
@@ -189,6 +192,14 @@
       if (shipped != null && shipped > 0) {
         params.phaseStrength =
           workerProduction?.convention === "julia" ? shipped : shipped / 10;
+      }
+      if (
+        workerProduction &&
+        workerProduction.scaleSource !== "none" &&
+        !isTanhType(params.phaseType)
+      ) {
+        params.phaseType = "tanh";
+        scalingTypeReset = true;
       }
       workerReady = true;
       preparing = false;
@@ -698,6 +709,7 @@
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params
+              bind:scalingTypeReset
               bind:showMip
               bind:showMask
             />

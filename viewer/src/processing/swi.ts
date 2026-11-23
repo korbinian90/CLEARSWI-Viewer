@@ -1824,8 +1824,16 @@ export function productionPhaseMask(
   return out;
 }
 
+/** The scaling types the production path can build from the exported field. */
+export function isTanhType(type: PhaseScalingType): type is TanhType {
+  return type === "tanh" || type === "negativetanh" || type === "symmetrictanh";
+}
+
 function tanhTypeOf(type: PhaseScalingType): TanhType {
-  return type === "negativetanh" || type === "symmetrictanh" ? type : "tanh";
+  if (!isTanhType(type)) {
+    throw new Error(`Scaling type "${type}" is not available with the exported phase scale`);
+  }
+  return type;
 }
 
 /**
