@@ -354,14 +354,26 @@ describe("productionPhaseMask", () => {
   });
 
   it("always neutralises outside the display mask", () => {
-    // Not a mode: leaving out-of-brain phase to modulate the background is what
-    // the recon exists to prevent, so there is no switch for it.
+    // Not a user mode: leaving out-of-brain phase to modulate the background is
+    // what the ICE recon exists to prevent, so there is no switch for it.
     const got = productionPhaseMask(vol, status, {
       iceStrength: shipped,
       relaxation: "off" as const,
     });
     expect(got[4]).toBe(1);
     expect(got[5]).toBe(1);
+  });
+
+  it("keeps the tanh outside the mask for a CLEARSWI.jl folder", () => {
+    // CLEARSWI.jl applies its tanh to the whole volume; its estimator mask only
+    // stands in for the display mask, so forcing 1 there would not reproduce it.
+    const jl = { ...vol, neutralOutside: false };
+    const got = productionPhaseMask(jl, resolveProduction(jl), {
+      iceStrength: shipped,
+      relaxation: "off" as const,
+    });
+    const want = tanhPhaseMask(field, 2);
+    for (let i = 0; i < 6; i++) expect(got[i]).toBeCloseTo(want[i], 6);
   });
 
   it("builds negative tanh from the negated field", () => {
