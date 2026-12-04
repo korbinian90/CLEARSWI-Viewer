@@ -69,9 +69,11 @@ With a 4D per-echo magnitude and a phase loaded, the right panel recomputes:
 6. minimum-intensity projection over a chosen number of slices.
 
 The phase mask uses the high-pass filtered phase (`_CLEAR-SWI_filtered_phase`) when it is
-present; the combined phase is only a fallback. The viewer does no spatial filtering of its own,
-so all steps are per-voxel arithmetic in TypeScript. The result is written as NIfTI in the input
-geometry and overlays the inputs exactly.
+present; the combined phase is only a fallback. The viewer does not filter the phase itself:
+it expects the high-pass filtering to have been done in the reconstruction. Spatial smoothing is
+used only for the optional boundary weighting (on the brain mask and the voxel quality), and the
+minimum-intensity projection combines neighbouring slices. The result is written as NIfTI in the
+input geometry and overlays the inputs exactly.
 
 ## Citation
 
