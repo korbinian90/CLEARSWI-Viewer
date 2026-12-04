@@ -504,6 +504,30 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     patterns: ["_m0"],
     requirement: "Needs ≥3 echoes",
   },
+
+  // ---- Standard SWI, for comparison ----------------------------------------
+  // An SWI that is not a CLEAR-SWI output: the scanner's own SWI series, or any
+  // SWI NIfTI named as such (see `matchStandardSwi`). Display only. No
+  // `recomputeInput`, and its own ids, so it can sit next to the CLEAR-SWI
+  // without feeding the recompute or taking the CLEAR-SWI's slot.
+  {
+    id: "standard_swi",
+    label: "Standard SWI",
+    group: "Comparison",
+    role: "swi",
+    defaultColormap: "gray",
+    patterns: ["swi_images"],
+    requirement: "Load a standard SWI to compare",
+  },
+  {
+    id: "standard_swi_mip",
+    label: "Standard SWI mIP",
+    group: "Comparison",
+    role: "mip",
+    defaultColormap: "gray",
+    patterns: ["mip_images(sw", "mip_images_sw"],
+    requirement: "Load a standard SWI mIP to compare",
+  },
 ];
 
 /** DICOM header fields used for classification, read from the dcm2niix BIDS
@@ -637,6 +661,23 @@ function kindById(id: string): OutputKind | null {
 }
 
 /**
+ * Last resort for a name the catalogue does not know: an SWI that is not a
+ * CLEAR-SWI output, e.g. `sub-01_swi` or `t2_swi_tra_minIP`. Needs `swi` as a
+ * word of its own, not as the first word, and no `clear` anywhere: ICE names
+ * keep their `CLEAR-SWI` even when cut short, and CLEARSWI.jl's names (`swi`,
+ * `swi_final` and variants of them) lead with `swi`. Only called once every
+ * catalogue rule has failed.
+ */
+export function matchStandardSwi(stem: string): OutputKind | null {
+  const words = normalize(stem).split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.slice(1).includes("swi") || words.some((w) => w.includes("clear"))) {
+    return null;
+  }
+  const mip = words.some((w) => w === "mip" || w === "minip" || w === "mnip");
+  return kindById(mip ? "standard_swi_mip" : "standard_swi");
+}
+
+/**
  * Classify from DICOM `ImageType` (0008,0008), the authoritative signal. The
  * CLEAR-SWI-specific markers (`SWI`, `ASPIRE`, `GLOBALSCALING`) are decisive and
  * separate the magnitude family that filenames cannot:
@@ -698,7 +739,13 @@ export function classifyWithMeta(
     const n = normalize(s);
     return protocol && n.startsWith(protocol + "_") ? n.slice(protocol.length) : n;
   };
-  const byName = (desc && matchKind(trim(desc))) || matchKind(trim(stem));
+  const byName =
+    (desc && matchKind(trim(desc))) ||
+    matchKind(trim(stem)) ||
+    // Before ImageType: a standard SWI carries the same `SWI` marker as the
+    // CLEAR-SWI, so only its name can keep it out of the CLEAR-SWI's slot.
+    (desc && matchStandardSwi(trim(desc))) ||
+    matchStandardSwi(trim(stem));
   const byType = it.length ? classifyByImageType(it) : null;
 
   // When the name resolves to the generic SWI but ImageType *positively*
@@ -1011,7 +1058,11 @@ export function classify(
     });
 
   const { value: protocol, fromHeader } = protocolPrefix(items);
-  const exempt = (n: string) => !fromHeader && EXACT_NAMES.has(n);
+  // A guessed protocol that reads as a standard SWI (`sub-01_swi` beside
+  // `sub-01_swi_mip`) is not a protocol: those are standard SWI images, and the
+  // bare one must not become a product magnitude, which would feed the recompute.
+  const swiProtocol = !fromHeader && !!protocol && matchStandardSwi(protocol) !== null;
+  const exempt = (n: string) => !fromHeader && (EXACT_NAMES.has(n) || swiProtocol);
   // Provenance decides only the recompute *roles* below (see `JULIA_STEM_ROLE`).
   // It deliberately does NOT gate the bare-protocol product-image rule: that rule
   // is already inert on a writesteps folder, because `protocolPrefix` only ever
@@ -1030,7 +1081,12 @@ export function classify(
     } else {
       kind = m
         ? classifyWithMeta(m, stem, fromHeader ? protocol : "")
-        : matchKind(stem);
+        : // A name extending the guessed protocol is an output of that protocol,
+          // not a standard SWI, whatever its words.
+          (matchKind(stem) ??
+          (protocol && norm.startsWith(protocol + "_") && !swiProtocol
+            ? null
+            : matchStandardSwi(stem)));
     }
     // Re-point the two stems whose recompute role depends on which pipeline wrote
     // the folder (see JULIA_STEM_ROLE). Copy rather than mutate: the catalogue

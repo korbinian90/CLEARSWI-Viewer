@@ -17,6 +17,7 @@ import {
 } from "../ingest/classify";
 import { parseNifti, type NiftiVolume } from "../ingest/nifti";
 import { selectRecomputeInputs, type RecomputeInputs } from "../ingest/recomputeInputs";
+import { named } from "../testing/fixtures";
 import { buildPipeline } from "./buildPipeline";
 import { DEFAULT_SWI_PARAMS, type SwiParams, type SwiPipeline } from "./swi";
 
@@ -224,5 +225,25 @@ describe("CLEARSWI.jl v1.8.0 output folder (synthetic phantom)", () => {
       const b = without.pipeline.computeSwi(without.params);
       expect(maxAbsDiff(a, b)).toBeLessThan(1e-6 * max(a));
     });
+  });
+
+  it("shows a standard SWI beside it without feeding the recompute", async () => {
+    const standard = named("SWI_Images.nii.gz");
+    const nifti = LOADED.filter((f) => !isText(f));
+    const before = selectRecomputeInputs(classify(nifti, undefined, LOADED));
+    const res = classify([...nifti, standard], undefined, [...LOADED, standard]);
+    expect(res.find((o) => o.file === standard)?.kind?.id).toBe("standard_swi");
+    const after = selectRecomputeInputs(res);
+    for (const key of Object.keys(before) as (keyof RecomputeInputs)[]) {
+      if (key === "magCandidates") continue;
+      const x = before[key];
+      const y = after[key];
+      expect(typeof x === "object" && x ? x.file : x, key).toBe(
+        typeof y === "object" && y ? y.file : y,
+      );
+    }
+    expect(after.magCandidates.map((o) => o.file)).toEqual(
+      before.magCandidates.map((o) => o.file),
+    );
   });
 });
