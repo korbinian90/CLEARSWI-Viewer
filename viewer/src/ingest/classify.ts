@@ -994,15 +994,17 @@ function isEchoCombinedStem(name: string): boolean {
   return JULIA_STEM_ROLE[normalize(stripNiftiSuffix(name))] === "echoCombined";
 }
 
-/** True when the header says this `combined_mag` holds several echoes, which
- *  CLEAR-SWI.jl's never does: it is a per-echo input, not a Julia marker. */
+/** True when this `combined_mag` is not CLEAR-SWI.jl's 3D one: its header says
+ *  several echoes, or could not be read. Then it is no Julia marker and keeps
+ *  its per-echo role. Without `echoCounts` nothing is known and it counts. */
 function isMultiEchoMagnitude(f: File, echoCounts?: Map<string, number>): boolean {
-  return isEchoCombinedStem(f.name) && (echoCounts?.get(f.name) ?? 1) > 1;
+  return isEchoCombinedStem(f.name) && !!echoCounts && echoCounts.get(f.name) !== 1;
 }
 
 /**
  * The echo count of every file whose role hangs on it (`combined_mag`), read
- * from the NIfTI header, for `classify` and `detectJuliaWritesteps`.
+ * from the NIfTI header, for `classify` and `detectJuliaWritesteps`. A file
+ * whose header cannot be read gets no entry.
  */
 export async function readEchoCounts(files: File[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
