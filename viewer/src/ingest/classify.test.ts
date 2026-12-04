@@ -13,6 +13,7 @@ import {
   wantsColorbar,
   type DicomMeta,
 } from "./classify";
+import { selectRecomputeInputs } from "./recomputeInputs";
 import { named } from "../testing/fixtures";
 
 /** id of the kind a stem matches, or null. */
@@ -648,6 +649,20 @@ describe("standard SWI, for comparison", () => {
     const byStem = classifyStems(["sub-01_swi", "sub-01_swi_mip"]);
     expect(byStem.get("sub-01_swi")).toBe("standard_swi");
     expect(byStem.get("sub-01_swi_mip")).toBe("standard_swi_mip");
+  });
+
+  it("keeps the product image of a protocol named like an SWI", () => {
+    // CLEAR-SWI outputs extend `t2_swi`, so it is their protocol, not a
+    // standard SWI, and its bare series is the product magnitude.
+    const byStem = classifyStems(["t2_swi", "t2_swi_filtered_phase", "t2_swi_EchoCombined"]);
+    expect(byStem.get("t2_swi")).toBe("product_mag");
+    expect(byStem.get("t2_swi_filtered_phase")).toBe("clearswi_filtered_phase");
+    expect(byStem.get("t2_swi_EchoCombined")).toBe("echo_combined");
+    const inputs = selectRecomputeInputs(
+      classify(["t2_swi", "t2_swi_filtered_phase"].map((s) => named(`${s}.nii`))),
+    );
+    expect(inputs.mag?.stem).toBe("t2_swi");
+    expect(inputs.available).toBe(true);
   });
 
   it("is not the CLEAR-SWI although its ImageType says SWI", () => {

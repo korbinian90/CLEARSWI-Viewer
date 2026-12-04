@@ -1055,7 +1055,13 @@ export function classify(
   // A guessed protocol that reads as a standard SWI (`sub-01_swi` beside
   // `sub-01_swi_mip`) is not a protocol: those are standard SWI images, and the
   // bare one must not become a product magnitude, which would feed the recompute.
-  const swiProtocol = !fromHeader && !!protocol && matchStandardSwi(protocol) !== null;
+  // Unless a sibling is a CLEAR-SWI output (`t2_swi_filtered_phase`): then it
+  // is the protocol, and the bare series its product image.
+  const swiProtocol =
+    !fromHeader &&
+    !!protocol &&
+    matchStandardSwi(protocol) !== null &&
+    !items.some((i) => i.norm.startsWith(protocol + "_") && matchKind(i.norm) !== null);
   const exempt = (n: string) => !fromHeader && (EXACT_NAMES.has(n) || swiProtocol);
   // Provenance decides only the recompute *roles* below (see `JULIA_STEM_ROLE`).
   // It deliberately does NOT gate the bare-protocol product-image rule: that rule
