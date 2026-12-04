@@ -753,8 +753,12 @@ export function classifyWithMeta(
   // phase), trust ImageType. We deliberately do NOT downgrade to a product image
   // on the mere absence of an `SWI` marker: some recons tag the CLEAR-SWI output
   // without one, and mislabelling the real SWI as a product hides it entirely.
+  // The same holds for a name read as a standard SWI: those name rules are
+  // heuristics and never outrank an explicit ASPIRE/GlobalScaling marker.
   if (
-    byName?.id === "clearswi" &&
+    (byName?.id === "clearswi" ||
+      byName?.id === "standard_swi" ||
+      byName?.id === "standard_swi_mip") &&
     (byType?.id === "combined_mag" || byType?.id === "combined_phase")
   ) {
     return byType;
