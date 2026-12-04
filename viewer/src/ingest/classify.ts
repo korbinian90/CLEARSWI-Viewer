@@ -321,7 +321,9 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "magnitude",
     defaultColormap: "gray",
     patterns: [],
-    exact: ["aspirem", "aspire_m", "input_mag", "input_magnitude", "mag"],
+    // `mag` / `magnitude` and `phase` below are the names in the CLEAR-SWI.jl
+    // README; `aspireM` is what its command line writes.
+    exact: ["aspirem", "aspire_m", "input_mag", "input_magnitude", "mag", "magnitude"],
     requirement: "Drop the 4D input magnitude in to enable live recompute",
     recomputeInput: "magnitude",
   },
@@ -332,7 +334,7 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     role: "phase",
     defaultColormap: "hsv",
     patterns: [],
-    exact: ["aspirep", "aspire_p", "input_phase"],
+    exact: ["aspirep", "aspire_p", "input_phase", "phase"],
     recomputeInput: "phase",
   },
   {
@@ -769,9 +771,11 @@ function protocolPrefix(
 }
 
 /**
- * Stems that only CLEAR-SWI.jl's `writesteps` produces. ICE names every series
- * with a protocol prefix plus a postfix (`…_Aspire_M`), so these bare stems never
- * occur in an ICE export and their co-occurrence identifies a Julia folder.
+ * Stems that only CLEAR-SWI.jl writes, from `writesteps` or `viewer_dir`. ICE
+ * names every series with a protocol prefix plus a postfix (`…_Aspire_M`), so
+ * these bare stems never occur in an ICE export and their co-occurrence
+ * identifies a Julia folder. The `viewer_dir` stems matter on their own: the
+ * library writes them without a `settings_swi.txt`.
  */
 const JULIA_MARKER_STEMS = [
   "swiphase",
@@ -780,6 +784,10 @@ const JULIA_MARKER_STEMS = [
   "swi_final",
   "combinedphase",
   "sensitivity_corrected_mag",
+  "combined_mag",
+  "filtered_phase",
+  "voxelquality",
+  "estimator_mask",
 ];
 
 /**
