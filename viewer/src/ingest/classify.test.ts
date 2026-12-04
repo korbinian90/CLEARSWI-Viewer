@@ -679,6 +679,21 @@ describe("standard SWI, for comparison", () => {
     expect(byStem.get(`${proto}_CLEAR-SWI`)).toBe("clearswi");
   });
 
+  it("yields to an explicit ASPIRE marker in the image type", () => {
+    const byStem = classifyStems(["Research_SWI", "SWI_Images_P"], {
+      Research_SWI: {
+        seriesDescription: "Research_SWI",
+        imageType: ["ORIGINAL", "PRIMARY", "M", "ASPIRE", "GLOBALSCALING"],
+      },
+      SWI_Images_P: {
+        seriesDescription: "SWI_Images_P",
+        imageType: ["ORIGINAL", "PRIMARY", "P", "ASPIRE"],
+      },
+    });
+    expect(byStem.get("Research_SWI")).toBe("combined_mag");
+    expect(byStem.get("SWI_Images_P")).toBe("combined_phase");
+  });
+
   it("has no recompute role and a group of its own", () => {
     for (const id of ["standard_swi", "standard_swi_mip"]) {
       const kind = OUTPUT_CATALOG.find((k) => k.id === id);
