@@ -15,6 +15,8 @@
 //     case-insensitive, `-`/`_` interchangeable, and the rightmost postfix wins
 //     so a keyword repeated in the protocol prefix does not mis-hit.
 
+import { readNiftiDims } from "./nifti";
+
 export type OutputRole =
   | "swi" // composed susceptibility-weighted image
   | "mip" // minimum intensity projection
@@ -920,16 +922,45 @@ export async function readJuliaStrength(files: File[]): Promise<number | null> {
  * or more Julia-only stems are required so a single oddly-named ICE file cannot
  * flip a whole folder.
  */
-export function detectJuliaWritesteps(files: File[]): boolean {
+export function detectJuliaWritesteps(
+  files: File[],
+  echoCounts?: Map<string, number>,
+): boolean {
   if (files.some((f) => normalize(f.name) === "settings_swi.txt")) return true;
   const stems = new Set(
     files
-      .filter((f) => isNifti(f.name))
+      .filter((f) => isNifti(f.name) && !isMultiEchoMagnitude(f, echoCounts))
       .map((f) => normalize(stripNiftiSuffix(f.name))),
   );
   let hits = 0;
   for (const s of JULIA_MARKER_STEMS) if (stems.has(s)) hits++;
   return hits >= 2;
+}
+
+/** Stems that are CLEAR-SWI.jl's 3D echo-combined magnitude in a Julia folder
+ *  and a 4D per-echo magnitude anywhere else (see `JULIA_STEM_ROLE`). */
+function isEchoCombinedStem(name: string): boolean {
+  return JULIA_STEM_ROLE[normalize(stripNiftiSuffix(name))] === "echoCombined";
+}
+
+/** True when the header says this `combined_mag` holds several echoes, which
+ *  CLEAR-SWI.jl's never does: it is a per-echo input, not a Julia marker. */
+function isMultiEchoMagnitude(f: File, echoCounts?: Map<string, number>): boolean {
+  return isEchoCombinedStem(f.name) && (echoCounts?.get(f.name) ?? 1) > 1;
+}
+
+/**
+ * The echo count of every file whose role hangs on it (`combined_mag`), read
+ * from the NIfTI header, for `classify` and `detectJuliaWritesteps`.
+ */
+export async function readEchoCounts(files: File[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  for (const f of files) {
+    if (!isNifti(f.name) || !isEchoCombinedStem(f.name)) continue;
+    const dims = await readNiftiDims(f);
+    if (dims) out.set(f.name, dims[3]);
+  }
+  return out;
 }
 
 /**
@@ -958,6 +989,9 @@ export function classify(
    *  `files` is NIfTI-only (and, on the DICOM path, converted rather than
    *  picked). */
   selection?: File[],
+  /** Echo counts from `readEchoCounts`. A 4D `combined_mag` keeps its per-echo
+   *  magnitude role whatever the folder looks like. */
+  echoCounts?: Map<string, number>,
 ): ClassifiedOutput[] {
   const items = files
     .filter((f) => isNifti(f.name))
@@ -979,7 +1013,7 @@ export function classify(
   // least half the folder agrees on, and any bare catalogue name it did land on
   // is exempt. The short Julia stems (`swi_final`, `swimag`, `swiphase`) never
   // clear that bar, so no extra guard is needed.
-  const julia = detectJuliaWritesteps(selection ?? files);
+  const julia = detectJuliaWritesteps(selection ?? files, echoCounts);
 
   return items.map(({ file, stem, m, norm }) => {
     let kind: OutputKind | null;
@@ -996,7 +1030,7 @@ export function classify(
     // the folder (see JULIA_STEM_ROLE). Copy rather than mutate: the catalogue
     // entry is shared across files, and the id is preserved so lookups by id and
     // the grouped UI are unaffected.
-    if (julia && kind) {
+    if (julia && kind && !isMultiEchoMagnitude(file, echoCounts)) {
       const role = JULIA_STEM_ROLE[normalize(stem)];
       if (role && role !== kind.recomputeInput) {
         kind = { ...kind, recomputeInput: role };

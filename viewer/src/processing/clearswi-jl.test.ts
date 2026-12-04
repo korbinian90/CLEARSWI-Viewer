@@ -9,7 +9,12 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { classify, detectJuliaWritesteps, readJuliaStrength } from "../ingest/classify";
+import {
+  classify,
+  detectJuliaWritesteps,
+  readEchoCounts,
+  readJuliaStrength,
+} from "../ingest/classify";
 import { parseNifti, type NiftiVolume } from "../ingest/nifti";
 import { selectRecomputeInputs, type RecomputeInputs } from "../ingest/recomputeInputs";
 import { buildPipeline } from "./buildPipeline";
@@ -42,8 +47,9 @@ async function load(selection: File[]): Promise<{
   params: SwiParams;
 }> {
   const nifti = selection.filter((f) => /\.nii(\.gz)?$/i.test(f.name));
-  const inputs = selectRecomputeInputs(classify(nifti, undefined, selection));
-  const julia = detectJuliaWritesteps(selection);
+  const echoCounts = await readEchoCounts(nifti);
+  const inputs = selectRecomputeInputs(classify(nifti, undefined, selection, echoCounts));
+  const julia = detectJuliaWritesteps(selection, echoCounts);
   const { pipeline } = await buildPipeline({
     magFile: inputs.mag!.file,
     altMagFiles: inputs.magCandidates.slice(1).map((o) => o.file),

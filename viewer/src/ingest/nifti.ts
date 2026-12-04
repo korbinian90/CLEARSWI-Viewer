@@ -64,6 +64,45 @@ function typedView(buf: ArrayBuffer, datatypeCode: number): ArrayLike<number> {
   }
 }
 
+/**
+ * The dims of a NIfTI file, `[nx, ny, nz, nt]`, from its header alone: only
+ * the first 348 bytes are read (decompressed as far as needed), so this is
+ * cheap on a large 4D volume. Null when the file is not a readable NIfTI-1.
+ */
+export async function readNiftiDims(
+  file: File,
+): Promise<[number, number, number, number] | null> {
+  try {
+    let head = new Uint8Array(await file.slice(0, 348).arrayBuffer());
+    if (head[0] === 0x1f && head[1] === 0x8b) {
+      const reader = file.stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+      const chunks: Uint8Array[] = [];
+      let n = 0;
+      while (n < 348) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        n += value.length;
+      }
+      await reader.cancel().catch(() => undefined);
+      head = new Uint8Array(n);
+      let off = 0;
+      for (const c of chunks) {
+        head.set(c, off);
+        off += c.length;
+      }
+    }
+    if (head.length < 348) return null;
+    const dv = new DataView(head.buffer, head.byteOffset, 348);
+    const le = dv.getInt32(0, true) === 348;
+    if (!le && dv.getInt32(0, false) !== 348) return null;
+    const dim = (i: number) => dv.getInt16(40 + 2 * i, le);
+    return [dim(1) || 1, dim(2) || 1, dim(3) || 1, dim(0) >= 4 ? dim(4) || 1 : 1];
+  } catch {
+    return null;
+  }
+}
+
 /** Parse a NIfTI File into scaled Float32 voxel data + geometry. */
 export async function parseNifti(file: File): Promise<NiftiVolume> {
   let buf = await file.arrayBuffer();
