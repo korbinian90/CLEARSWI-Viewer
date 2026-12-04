@@ -169,6 +169,13 @@ describe("scaleFromRescale", () => {
     expect(scaleFromRescale(3 / 2048, undefined)).toBeCloseTo(1, 12);
   });
 
+  it("reads no scale from the identity scaling", () => {
+    // CLEARSWI.jl writes its float filtered_phase with slope 1, intercept 0;
+    // taken as an export slope that would be m = 2048 / 3.
+    expect(scaleFromRescale(1, 0)).toBeNull();
+    expect(scaleFromRescale(1, undefined)).toBeNull();
+  });
+
   it("rejects a slope whose intercept contradicts it", () => {
     // slope * 2048 == -intercept is what identifies the filtered-phase series; a
     // raw phase export carries an unrelated pair and must not be mistaken for it.
