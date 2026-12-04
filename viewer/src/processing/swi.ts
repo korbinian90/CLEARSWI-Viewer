@@ -1462,6 +1462,10 @@ export interface ProductionVolumes {
    *  must not be offered on top of it. */
   sourceRelaxation?: number | null;
   convention?: StrengthConvention;
+  /** Force the mask to 1 outside the display mask (the default, as ICE does).
+   *  CLEARSWI.jl applies its tanh everywhere, so a Julia folder, whose
+   *  estimator mask only stands in for the display mask, turns this off. */
+  neutralOutside?: boolean;
 }
 
 /** What the production path could and could not establish, for the UI to state
@@ -1816,7 +1820,7 @@ export function productionPhaseMask(
   if (w) {
     relaxTowardNeutral(out, w, type === "symmetrictanh" ? Math.tanh(1) : NEUTRAL_LEVEL);
   }
-  if (v.displayMask) applyNeutralOutside(out, v.displayMask);
+  if (v.displayMask && v.neutralOutside !== false) applyNeutralOutside(out, v.displayMask);
   return out;
 }
 

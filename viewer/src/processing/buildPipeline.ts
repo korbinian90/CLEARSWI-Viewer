@@ -175,6 +175,7 @@ export async function buildPipeline(
     // Julia has no separate display mask; the estimator mask stands in for
     // both roles there.
     displayMask: fit(dispMask) ?? fit(estMask),
+    neutralOutside: !(input.convention === "julia" && !dispMask),
     relaxWeight: fit(relaxW),
     phaseTrustWeight: fit(wPre),
     weightVq: fit(wVq),
