@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { viteSingleFile } from "vite-plugin-singlefile";
 import { getVersionInfo } from "./scripts/version.mjs";
+import { embeddedNotices } from "./vite/embeddedNotices.ts";
 
 // Read version / git / changelog once at config-load time and bake the values
 // in as compile-time constants. The badge in the UI reads these globals.
@@ -16,7 +17,7 @@ export default defineConfig({
     __IS_RELEASE__: JSON.stringify(v.isRelease),
     __CHANGELOG__: JSON.stringify(v.changelog),
   },
-  plugins: [svelte(), viteSingleFile()],
+  plugins: [svelte(), embeddedNotices(), viteSingleFile()],
   build: {
     target: "es2022",
     // Inline every asset (the NiiVue shaders/fonts the WebGL2 build bundles)
