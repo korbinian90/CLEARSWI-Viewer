@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { withNoticeComment } from "./embeddedNotices";
+import { addNoticesToBundle, withNoticeComment } from "./embeddedNotices";
 
 describe("withNoticeComment", () => {
   it("puts the text in a comment right after the doctype", () => {
@@ -17,5 +17,20 @@ describe("withNoticeComment", () => {
     const body = out.slice(out.indexOf("<!--") + 4, out.lastIndexOf("-->"));
     expect(body).not.toMatch(/--!?>|<!--/);
     expect(out.match(/-->/g)).toHaveLength(1);
+  });
+});
+
+describe("addNoticesToBundle", () => {
+  it("adds the notices to HTML assets only, after the page is complete", () => {
+    const page = '<!doctype html><script type="module">app()</script>';
+    const bundle = {
+      "index.html": { type: "asset", fileName: "index.html", source: page },
+      "x.js": { type: "chunk", fileName: "x.js", code: "1" },
+    };
+    addNoticesToBundle(bundle, '<script type="module" src="./index.js"></script>');
+    const html = String(bundle["index.html"].source);
+    expect(html.endsWith(page.slice("<!doctype html>".length))).toBe(true);
+    expect(html).toContain("app()");
+    expect(bundle["x.js"]).toEqual({ type: "chunk", fileName: "x.js", code: "1" });
   });
 });

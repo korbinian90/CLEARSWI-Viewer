@@ -17,7 +17,7 @@ export default defineConfig({
     __IS_RELEASE__: JSON.stringify(v.isRelease),
     __CHANGELOG__: JSON.stringify(v.changelog),
   },
-  plugins: [svelte(), embeddedNotices(), viteSingleFile()],
+  plugins: [svelte(), viteSingleFile(), embeddedNotices()],
   build: {
     target: "es2022",
     // Inline every asset (the NiiVue shaders/fonts the WebGL2 build bundles)
