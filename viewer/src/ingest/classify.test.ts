@@ -625,6 +625,55 @@ describe("CLEARSWI.jl viewer_dir folders", () => {
   });
 });
 
+describe("standard SWI, for comparison", () => {
+  it("labels a standard SWI and its mIP by name", () => {
+    expect(idOf("SWI_Images")).toBe("standard_swi");
+    expect(idOf("mIP_Images(SW)")).toBe("standard_swi_mip");
+    expect(idOf("mIP_Images_SW_")).toBe("standard_swi_mip");
+    const byStem = classifyStems(["sub-01_swi", "t2_swi_tra_minIP"]);
+    expect(byStem.get("sub-01_swi")).toBe("standard_swi");
+    expect(byStem.get("t2_swi_tra_minIP")).toBe("standard_swi_mip");
+  });
+
+  it("keeps the CLEAR-SWI names as the CLEAR-SWI", () => {
+    const byStem = classifyStems(["swi", "mip", "proto_CLEAR-SWI", "swi_final_v2"]);
+    expect(byStem.get("swi")).toBe("clearswi");
+    expect(byStem.get("mip")).toBe("clearswi_mip");
+    expect(byStem.get("proto_CLEAR-SWI")).toBe("clearswi");
+    expect(byStem.get("swi_final_v2")).toBeNull();
+  });
+
+  it("does not take a standard SWI pair for a protocol and its product image", () => {
+    // `sub-01_swi_mip` extends `sub-01_swi`, which is how a protocol prefix looks.
+    const byStem = classifyStems(["sub-01_swi", "sub-01_swi_mip"]);
+    expect(byStem.get("sub-01_swi")).toBe("standard_swi");
+    expect(byStem.get("sub-01_swi_mip")).toBe("standard_swi_mip");
+  });
+
+  it("is not the CLEAR-SWI although its ImageType says SWI", () => {
+    const swiType = { imageType: ["ORIGINAL", "PRIMARY", "M", "SWI"] };
+    const proto = "proto_CLEAR-SWI";
+    const stems = ["SWI_Images", "mIP_Images(SW)", `${proto}_CLEAR-SWI`];
+    const byStem = classifyStems(stems, {
+      SWI_Images: { ...swiType, seriesDescription: "SWI_Images" },
+      "mIP_Images(SW)": { ...swiType, seriesDescription: "mIP_Images(SW)" },
+      [`${proto}_CLEAR-SWI`]: { ...swiType, seriesDescription: `${proto}_CLEAR-SWI` },
+    });
+    expect(byStem.get("SWI_Images")).toBe("standard_swi");
+    expect(byStem.get("mIP_Images(SW)")).toBe("standard_swi_mip");
+    expect(byStem.get(`${proto}_CLEAR-SWI`)).toBe("clearswi");
+  });
+
+  it("has no recompute role and a group of its own", () => {
+    for (const id of ["standard_swi", "standard_swi_mip"]) {
+      const kind = OUTPUT_CATALOG.find((k) => k.id === id);
+      expect(kind?.recomputeInput).toBeUndefined();
+      expect(kind?.group).toBe("Comparison");
+    }
+    expect(OUTPUT_GROUPS).toContain("Comparison");
+  });
+});
+
 describe("classify: plain NIfTI folders", () => {
   it("classifies by filename when there is no sidecar", () => {
     const byStem = classifyStems(["proto_Aspire_M", "proto_Romeo_B0"]);
