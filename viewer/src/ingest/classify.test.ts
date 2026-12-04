@@ -665,6 +665,12 @@ describe("standard SWI, for comparison", () => {
     expect(inputs.available).toBe(true);
   });
 
+  it("keeps an SWI-named pair of standard SWI images as comparison volumes", () => {
+    const byStem = classifyStems(["t2_swi", "t2_swi_mIP_Images(SW)"]);
+    expect(byStem.get("t2_swi")).toBe("standard_swi");
+    expect(byStem.get("t2_swi_mIP_Images(SW)")).toBe("standard_swi_mip");
+  });
+
   it("is not the CLEAR-SWI although its ImageType says SWI", () => {
     const swiType = { imageType: ["ORIGINAL", "PRIMARY", "M", "SWI"] };
     const proto = "proto_CLEAR-SWI";
