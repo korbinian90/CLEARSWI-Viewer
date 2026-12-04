@@ -132,3 +132,26 @@ export function pearson(a: ArrayLike<number>, b: ArrayLike<number>): number {
   }
   return num / Math.sqrt(da * db);
 }
+
+/** A minimal NIfTI-2 (`n+2`, 540-byte header, int64 dims) float32 file. */
+export function makeNifti2(
+  name: string,
+  dims: [number, number, number, number],
+  data: Float32Array,
+): File {
+  const VOX_OFFSET = 544;
+  const ab = new ArrayBuffer(VOX_OFFSET + data.length * 4);
+  const dv = new DataView(ab);
+  const LE = true;
+  dv.setInt32(0, 540, LE); // sizeof_hdr
+  new Uint8Array(ab, 4, 8).set([0x6e, 0x2b, 0x32, 0, 0x0d, 0x0a, 0x1a, 0x0a]); // magic "n+2"
+  dv.setInt16(12, 16, LE); // datatype float32
+  dv.setInt16(14, 32, LE); // bitpix
+  dv.setBigInt64(16, BigInt(dims[3] > 1 ? 4 : 3), LE);
+  for (let i = 0; i < 4; i++) dv.setBigInt64(24 + 8 * i, BigInt(dims[i]), LE);
+  for (let i = 0; i < 8; i++) dv.setFloat64(104 + 8 * i, 1, LE); // pixdim
+  dv.setBigInt64(168, BigInt(VOX_OFFSET), LE);
+  dv.setFloat64(176, 1, LE); // scl_slope
+  new Float32Array(ab, VOX_OFFSET).set(data);
+  return new File([ab], name);
+}

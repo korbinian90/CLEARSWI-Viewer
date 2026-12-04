@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { gzipSync } from "node:zlib";
 import { classify, detectJuliaWritesteps, readEchoCounts } from "./classify";
-import { readNiftiDims } from "./nifti";
+import { parseNifti, readNiftiDims } from "./nifti";
 import { selectRecomputeInputs } from "./recomputeInputs";
-import { makeTestNifti, named } from "../testing/fixtures";
+import { makeNifti2, makeTestNifti, named } from "../testing/fixtures";
 
 const files = (stems: string[]) => stems.map((s) => named(`${s}.nii`));
 
@@ -58,6 +58,43 @@ describe("a per-echo combined_mag outside a CLEARSWI.jl folder", () => {
     const files = [mag4d, phase];
     const echoCounts = await readEchoCounts(files);
     const res = classify(files, undefined, [...files, named("settings_swi.txt")], echoCounts);
+    expect(res[0].kind?.recomputeInput).toBe("magnitude");
+  });
+});
+
+describe("a NIfTI-2 per-echo combined_mag", () => {
+  const data = new Float32Array(24).fill(1);
+  const plain = makeNifti2("combined_mag.nii", [2, 2, 2, 3], data);
+  const phase = makeTestNifti("filtered_phase.nii", [2, 2, 2, 1], new Float32Array(8));
+
+  for (const compressed of [false, true]) {
+    it(`stays the recompute magnitude (${compressed ? ".nii.gz" : ".nii"})`, async () => {
+      const mag = compressed
+        ? new File([gzipSync(new Uint8Array(await plain.arrayBuffer()))], "combined_mag.nii.gz")
+        : plain;
+      expect(await readNiftiDims(mag)).toEqual([2, 2, 2, 3]);
+      const files = [mag, phase];
+      const echoCounts = await readEchoCounts(files);
+      expect(detectJuliaWritesteps(files, echoCounts)).toBe(false);
+      const inputs = selectRecomputeInputs(classify(files, undefined, files, echoCounts));
+      expect(inputs.mag?.file).toBe(mag);
+      expect(inputs.echoCombined).toBeNull();
+      expect(inputs.available).toBe(true);
+    });
+  }
+
+  it("is read by the voxel parser too", async () => {
+    const vol = await parseNifti(plain);
+    expect(vol.dims).toEqual([2, 2, 2, 3]);
+  });
+
+  it("does not count an unreadable header as Julia evidence", async () => {
+    const broken = named("combined_mag.nii");
+    const files = [broken, phase];
+    const echoCounts = await readEchoCounts(files);
+    expect(echoCounts.has("combined_mag.nii")).toBe(false);
+    expect(detectJuliaWritesteps(files, echoCounts)).toBe(false);
+    const res = classify(files, undefined, files, echoCounts);
     expect(res[0].kind?.recomputeInput).toBe("magnitude");
   });
 });
