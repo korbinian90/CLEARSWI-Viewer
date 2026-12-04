@@ -56,8 +56,7 @@ greyed out with a note on what they need (for example, R2\*, T2\* and M0 need at
 echoes).
 
 **CLEARSWI.jl.** The output of [CLEARSWI.jl](https://github.com/korbinian90/CLEARSWI.jl) 1.8.0
-supports the live recomputation when it was run with the `viewer_dir` option (on the command
-line, `--writesteps` writes the same files and `aspireM` into the output folder). Load the
+supports the live recomputation when it was run with the `viewer_dir` option. Load the
 `viewer_dir` files (`combined_mag`, `sensitivity_corrected_mag`, `filtered_phase`,
 `voxelquality`, `estimator_mask`) together with the 4D multi-echo magnitude given to CLEARSWI.jl,
 named `mag`, `magnitude` or `aspireM`. The input phase (`phase`), the SWI and mIP (`swi`,
