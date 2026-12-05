@@ -65,6 +65,12 @@ named `mag`, `magnitude` or `aspireM`. The input phase (`phase`), the SWI and mI
 default options the recomputed phase mask matches its `swiphase`, and the recomputed SWI and mIP
 (over the same 7 slices) match its own up to one global intensity scale.
 
+**Standard SWI.** An SWI that is not a CLEAR-SWI output, such as the scanner's own SWI and mIP
+series or a NIfTI with `swi` as a word after the first in its name (for example
+`sub-01_swi.nii.gz`), is listed under "Comparison". It can be loaded alongside the CLEAR-SWI
+outputs for comparison only: it is never used by the recomputation. A file named just `swi` is
+taken as the CLEARSWI.jl output.
+
 ## Live recomputation
 
 With a 4D per-echo magnitude and a phase loaded, the right panel recomputes:
