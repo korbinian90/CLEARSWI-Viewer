@@ -927,6 +927,10 @@ export function detectJuliaWritesteps(
   echoCounts?: Map<string, number>,
 ): boolean {
   if (files.some((f) => normalize(f.name) === "settings_swi.txt")) return true;
+  // CLEAR-SWI.jl writes its `combined_mag` 3D, so a 4D one rules the folder out.
+  if (files.some((f) => isNifti(f.name) && isEchoCombinedStem(f.name) && (echoCounts?.get(f.name) ?? 1) > 1)) {
+    return false;
+  }
   const stems = new Set(
     files
       .filter((f) => isNifti(f.name) && !isMultiEchoMagnitude(f, echoCounts))

@@ -54,6 +54,18 @@ describe("a per-echo combined_mag outside a CLEARSWI.jl folder", () => {
     expect(inputs.available).toBe(true);
   });
 
+  it("outweighs the other CLEARSWI.jl stems beside it", async () => {
+    const vq = makeTestNifti("voxelquality.nii", [2, 2, 2, 1], new Float32Array(8));
+    const mask = makeTestNifti("estimator_mask.nii", [2, 2, 2, 1], new Float32Array(8));
+    const files = [mag4d, phase, vq, mask];
+    const echoCounts = await readEchoCounts(files);
+    expect(detectJuliaWritesteps(files, echoCounts)).toBe(false);
+    const inputs = selectRecomputeInputs(classify(files, undefined, files, echoCounts));
+    expect(inputs.mag?.file).toBe(mag4d);
+    expect(inputs.echoCombined).toBeNull();
+    expect(inputs.available).toBe(true);
+  });
+
   it("keeps its role even beside settings_swi.txt", async () => {
     const files = [mag4d, phase];
     const echoCounts = await readEchoCounts(files);
