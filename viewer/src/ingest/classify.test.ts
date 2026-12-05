@@ -644,6 +644,13 @@ describe("standard SWI, for comparison", () => {
     expect(byStem.get("swi_final_v2")).toBeNull();
   });
 
+  it("reads a cut-short postfix after SWI_Images as that output", () => {
+    // A protocol named `Research_SWI_Images`, its postfix cut at 64 characters.
+    const byStem = classifyStems(["Research_SWI_Images_Aspire_M", "Research_SWI_Images_filtered_pha"]);
+    expect(byStem.get("Research_SWI_Images_Aspire_M")).toBe("combined_mag");
+    expect(byStem.get("Research_SWI_Images_filtered_pha")).toBe("clearswi_filtered_phase");
+  });
+
   it("does not take a standard SWI pair for a protocol and its product image", () => {
     // `sub-01_swi_mip` extends `sub-01_swi`, which is how a protocol prefix looks.
     const byStem = classifyStems(["sub-01_swi", "sub-01_swi_mip"]);

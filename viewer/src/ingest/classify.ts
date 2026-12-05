@@ -592,6 +592,10 @@ function isNifti(name: string): boolean {
  *
  * Ties on position go to the longer (more specific) pattern, then to catalogue
  * order, so `_clear_swi_mag` still beats `_clear_swi` at the same offset.
+ *
+ * A standard-SWI name is the one full match a cut-short postfix after it
+ * outranks: `Research_SWI_Images_filtered_pha` is the filtered phase of a
+ * protocol named `Research_SWI_Images`.
  */
 export function matchKind(stem: string): OutputKind | null {
   const norm = normalize(stem);
@@ -616,7 +620,10 @@ export function matchKind(stem: string): OutputKind | null {
     }
     order++;
   }
-  return best?.kind ?? matchTruncatedKind(norm);
+  if (best && best.kind.group !== "Comparison") return best.kind;
+  const cut = matchTruncatedKind(norm);
+  if (best && !(cut && cut.start >= best.pos + best.len)) return best.kind;
+  return cut?.kind ?? null;
 }
 
 /** Characters required after the leading `_` before a cut-short tail is trusted.
@@ -630,13 +637,14 @@ const MIN_TRUNCATED_TAIL = 4;
  * `Research_…_NE8_G2_Laplacia`, whose tail is a strict prefix of
  * `_laplacianunwrapped` and matches nothing outright.
  *
- * Only reached when no pattern matched in full, so a real postfix can never lose
- * to a guess. Tails are tried rightmost-first (the truncated postfix is at the
+ * Only reached when no pattern matched in full, or only a standard-SWI name did
+ * (see `matchKind`), so a real postfix can never lose to a guess. Tails are tried rightmost-first (the truncated postfix is at the
  * end) and a tail that prefixes patterns from more than one kind is refused
  * rather than guessed: `_clear_swi` prefixes `_clear_swi_mag`, `_clear_swi_mip`
  * and `_clear_swi_phasemask`, and there is no way to tell which was intended.
+ * Returns the kind and the offset of the tail that matched.
  */
-function matchTruncatedKind(norm: string): OutputKind | null {
+function matchTruncatedKind(norm: string): { kind: OutputKind; start: number } | null {
   for (let i = norm.length - 1; i >= 0; i--) {
     if (norm[i] !== "_") continue;
     const tail = norm.slice(i);
@@ -650,7 +658,7 @@ function matchTruncatedKind(norm: string): OutputKind | null {
         }
       }
     }
-    if (hit) return hit;
+    if (hit) return { kind: hit, start: i };
   }
   return null;
 }
