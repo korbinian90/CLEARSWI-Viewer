@@ -609,8 +609,8 @@
     <h1>CLEAR-SWI Viewer</h1>
     <p class="ruo-notice">Research use only. Not a medical device. Not intended for diagnosis, treatment or clinical decisions.</p>
     <p class="tagline">
-      Load a folder of CLEAR-SWI ICE outputs. Everything runs locally in the
-      browser — no upload, no network.
+      Load a folder of CLEAR-SWI outputs, from the scanner reconstruction or
+      CLEARSWI.jl. Everything runs locally in the browser: no upload, no network.
     </p>
   </header>
 
@@ -691,6 +691,7 @@
               {phaseIsFiltered}
               sensitivityAvailable={workerHasField}
               production={workerProduction}
+              iceUnits={!juliaFolder}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params
