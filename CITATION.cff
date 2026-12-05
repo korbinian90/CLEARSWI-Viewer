@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below, together with the CLEAR-SWI method paper."
+title: "CLEAR-SWI Viewer"
+type: software
+authors:
+  - family-names: Eckstein
+    given-names: Korbinian
+license: MIT
+repository-code: "https://github.com/korbinian90/CLEARSWI-Viewer"
+abstract: "Browser-based viewer for CLEAR-SWI reconstructions of multi-echo gradient-echo MRI, with live recomputation of the susceptibility-weighted image. Research use only."
+keywords:
+  - MRI
+  - susceptibility-weighted imaging
+  - SWI
+  - CLEAR-SWI
+  - NiiVue
+references:
+  - type: article
+    title: "Improved susceptibility weighted imaging at ultra-high field using bipolar multi-echo acquisition and optimized image processing: CLEAR-SWI"
+    authors:
+      - family-names: Eckstein
+        given-names: Korbinian
+      - family-names: Bachrata
+        given-names: Beata
+      - family-names: Hangel
+        given-names: Gilbert
+    journal: NeuroImage
+    volume: 237
+    start: 118175
+    year: 2021
+    doi: 10.1016/j.neuroimage.2021.118175

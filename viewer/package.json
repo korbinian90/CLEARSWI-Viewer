@@ -2,7 +2,8 @@
   "name": "clearswi-viewer",
   "version": "0.7.1",
   "private": true,
-  "description": "Single-file HTML viewer for CLEAR-SWI ICE pipeline outputs",
+  "description": "Single-file browser viewer for CLEAR-SWI reconstruction outputs",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
