@@ -18,6 +18,7 @@
     type DicomMeta,
   } from "./ingest/classify";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
+  import { presentById, selectRecomputeInputs } from "./ingest/recomputeInputs";
   import {
     groupDicomSeries,
     orderForDisplay,
@@ -47,13 +48,7 @@
   let loadingMsg = $state("Loading…");
 
   // First file per matched catalogue id; NIfTI files matching no kind.
-  const presentMap = $derived.by(() => {
-    const m = new Map<string, ClassifiedOutput>();
-    for (const o of outputs) {
-      if (o.kind && !m.has(o.kind.id)) m.set(o.kind.id, o);
-    }
-    return m;
-  });
+  const presentMap = $derived(presentById(outputs));
   const presentIds = $derived(new Set(presentMap.keys()));
   const unmatched = $derived(outputs.filter((o) => !o.kind));
 
@@ -233,92 +228,15 @@
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  /** Every per-echo magnitude that could feed the recompute, best guess first.
-   *  _Aspire_M is preferred when present; the Siemens product magnitude is the
-   *  fallback the worker switches to when the field turns out to belong to it
-   *  (PNAC). The choice is made from the data, never by the user. */
-  const MAG_PREFERENCE = ["combined_mag", "input_mag_echoes", "product_mag"];
-  const magCandidates = $derived.by(() => {
-    const found: ClassifiedOutput[] = [];
-    for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "magnitude") found.push(o);
-    }
-    return found.sort(
-      (a, b) =>
-        MAG_PREFERENCE.indexOf(a.kind!.id) - MAG_PREFERENCE.indexOf(b.kind!.id),
-    );
-  });
-  const magInputItem = $derived(magCandidates[0] ?? null);
-  // Phase for the mask: prefer the pre-tanh high-pass-filtered combined phase
-  // (`filteredPhase`), which reproduces the recon's phase mask. Fall back to the
-  // raw combined phase (`phase`, e.g. _Aspire_P) only when no filtered phase was
-  // exported - the tanh mask of a raw wrapped phase is not the recon's mask.
-  const filteredPhaseItem = $derived.by(() => {
-    for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "filteredPhase") return o;
-    }
-    return null;
-  });
-  const combinedPhaseItem = $derived.by(() => {
-    for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "phase") return o;
-    }
-    return null;
-  });
-  const phaseInputItem = $derived(filteredPhaseItem ?? combinedPhaseItem);
-  const phaseIsFiltered = $derived(filteredPhaseItem !== null);
-  // The recon's own coil-sensitivity field, when it exports one (CLEAR-SWI.jl
-  // always, ICE with the sensitivity-field export). Preferred over the pair below, which
-  // recovers the same field only while both of its inputs descend from the same
-  // magnitude - PNAC breaks that. See `sensitivityFactorFromField`.
-  const sensitivityFieldItem = $derived.by(() => {
-    for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "sensitivityField") return o;
-    }
-    return null;
-  });
-  // The pair that yields the coil-sensitivity field (field = echoCombined /
-  // correctedMag). Both optional; when present, the worker recovers the field
-  // and the recompute can apply it per echo before combining.
-  const echoCombinedItem = $derived.by(() => {
-    for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "echoCombined") return o;
-    }
-    return null;
-  });
-  const correctedMagItem = $derived.by(() => {
-    for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === "correctedMag") return o;
-    }
-    return null;
-  });
-  // The production set: the products of the recon's spatial stages,
-  // which the viewer may not recompute. With them the phase mask is reproduced
-  // rather than approximated; without them the exploratory path still runs.
-  function byRole(role: NonNullable<OutputKind["recomputeInput"]>) {
-    for (const o of presentMap.values()) {
-      if (o.kind?.recomputeInput === role) return o;
-    }
-    return null;
-  }
-  const voxelQualityItem = $derived.by(() => byRole("voxelQuality"));
-  const estimatorMaskItem = $derived.by(() => byRole("estimatorMask"));
-  const displayMaskItem = $derived.by(() => byRole("displayMask"));
-  const relaxWeightItem = $derived.by(() => byRole("relaxWeight"));
-  const phaseTrustWeightItem = $derived.by(() => byRole("phaseTrustWeight"));
-  const weightVqItem = $derived.by(() => byRole("weightVq"));
-  const weightKeepDarkItem = $derived.by(() => byRole("weightKeepDark"));
-  // The shipped phase mask. Not a recompute input - it is the thing being
-  // reproduced - but inverting it recovers the tanh scale without a header.
-  const shippedMaskItem = $derived.by(
-    () => presentMap.get("clearswi_phasemask") ?? null,
-  );
-  // Recompute is *available* (panel active) as soon as a magnitude + phase
-  // input are classified - this needs no parsing. The heavy 4D parse + pipeline
-  // build is deferred until the user first turns on "View recomputed result".
-  const recomputeAvailable = $derived(
-    magInputItem !== null && phaseInputItem !== null,
-  );
+  // The recompute inputs, chosen from the classified outputs (see
+  // `selectRecomputeInputs`). Recompute is *available* (panel active) as soon
+  // as a magnitude + phase input are classified - this needs no parsing. The
+  // heavy 4D parse + pipeline build is deferred until the panel is opened.
+  const inputs = $derived(selectRecomputeInputs(outputs));
+  const magInputItem = $derived(inputs.mag);
+  const phaseInputItem = $derived(inputs.phase);
+  const phaseIsFiltered = $derived(inputs.phaseIsFiltered);
+  const recomputeAvailable = $derived(inputs.available);
   // True while the deferred 4D parse / pipeline build is running.
   let preparing = $state(false);
 
@@ -576,19 +494,19 @@
     w.postMessage({
       type: "init",
       magFile: magItem.file,
-      altMagFiles: magCandidates.slice(1).map((o) => o.file),
+      altMagFiles: inputs.magCandidates.slice(1).map((o) => o.file),
       phaseFile: phaseItem.file,
-      sensitivityFieldFile: sensitivityFieldItem?.file,
-      echoCombinedFile: echoCombinedItem?.file,
-      correctedMagFile: correctedMagItem?.file,
-      voxelQualityFile: voxelQualityItem?.file,
-      estimatorMaskFile: estimatorMaskItem?.file,
-      displayMaskFile: displayMaskItem?.file,
-      relaxWeightFile: relaxWeightItem?.file,
-      phaseTrustWeightFile: phaseTrustWeightItem?.file,
-      weightVqFile: weightVqItem?.file,
-      weightKeepDarkFile: weightKeepDarkItem?.file,
-      shippedMaskFile: shippedMaskItem?.file,
+      sensitivityFieldFile: inputs.sensitivityField?.file,
+      echoCombinedFile: inputs.echoCombined?.file,
+      correctedMagFile: inputs.correctedMag?.file,
+      voxelQualityFile: inputs.voxelQuality?.file,
+      estimatorMaskFile: inputs.estimatorMask?.file,
+      displayMaskFile: inputs.displayMask?.file,
+      relaxWeightFile: inputs.relaxWeight?.file,
+      phaseTrustWeightFile: inputs.phaseTrustWeight?.file,
+      weightVqFile: inputs.weightVq?.file,
+      weightKeepDarkFile: inputs.weightKeepDark?.file,
+      shippedMaskFile: inputs.shippedMask?.file,
       declaredStrength,
       sourceRelaxation,
       convention: juliaFolder ? "julia" : "ice",
