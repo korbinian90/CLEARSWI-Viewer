@@ -1,0 +1,100 @@
+name: Release
+
+# Run from the Actions tab on main once a merged pull request has bumped the
+# version in viewer/package.json and dated its CHANGELOG section. Tags the
+# commit, publishes the GitHub release with the page attached and puts the page
+# on GitHub Pages. A pre-release (a version with a "-" part) is published as a
+# GitHub pre-release and leaves Pages alone.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: read
+    defaults:
+      run:
+        working-directory: viewer
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+      - id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          status=0
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || status=$?
+          if [ "$status" = 0 ]; then
+            echo "::error::$tag exists already; bump the version in viewer/package.json"
+            exit 1
+          elif [ "$status" != 2 ]; then
+            echo "::error::could not list the tags of origin"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      # Fails when a release has no dated CHANGELOG section.
+      - run: node scripts/releaseNotes.mjs "$RUNNER_TEMP/notes.md"
+      # Fails here, before anything is published, when Pages is not enabled.
+      - if: steps.version.outputs.prerelease == 'false'
+        uses: actions/configure-pages@v6
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run check
+      - run: npm run coverage
+      # A tracked change would mark the page dirty in its version badge.
+      - run: |
+          if ! git diff --quiet HEAD; then
+            echo "::error::tracked files changed during the run"
+            exit 1
+          fi
+          npm run build
+        env:
+          RELEASE_BUILD: '1'
+      - if: steps.version.outputs.prerelease == 'false'
+        run: mkdir ../pages && cp dist/index.html ../pages/
+      - if: steps.version.outputs.prerelease == 'false'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: pages
+      - name: Tag and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          page="$RUNNER_TEMP/clearswi-viewer-$TAG.html"
+          cp dist/index.html "$page"
+          # The push fails if the tag appeared meanwhile.
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+          flags=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" "${flags[@]}" "$page"
+
+  pages:
+    needs: release
+    if: needs.release.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

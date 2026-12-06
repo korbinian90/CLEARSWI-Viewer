@@ -1,6 +1,6 @@
 // Compile-time version info, shared by vite.config.ts (which bakes it into
-// the bundle via `define`) and scripts/release.mjs (which reuses it to build
-// the annotated tag message). All git/changelog reads happen here so there is
+// the bundle via `define`) and scripts/releaseNotes.mjs (which reuses it for
+// the release notes). All git/changelog reads happen here so there is
 // a single source of truth.
 //
 // Run from anywhere under the repo: git ops use `git rev-parse --show-toplevel`
