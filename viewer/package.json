@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@niivue/niivue": "1.0.0-rc.11",
-    "nifti-reader-js": "^0.8.0",
+    "nifti-reader-js": "^0.8.1",
     "svelte": "^5.56.8"
   },
   "devDependencies": {
