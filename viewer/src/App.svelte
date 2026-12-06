@@ -5,6 +5,7 @@
   import {
     classify,
     detectJuliaWritesteps,
+    readEchoCounts,
     readJuliaStrength,
     relaxationFromImageType,
     strengthFromImageType,
@@ -371,7 +372,9 @@
 
       // `files` (not `niftiFiles`) as the provenance sample: CLEAR-SWI.jl's
       // decisive marker is `settings_swi.txt`, which the NIfTI filter above drops.
-      const classified = classify(niftiFiles, dicomMeta, files);
+      // A 4D `combined_mag` is a per-echo input, never CLEAR-SWI.jl's 3D one.
+      const echoCounts = await readEchoCounts(niftiFiles);
+      const classified = classify(niftiFiles, dicomMeta, files, echoCounts);
       if (classified.length === 0) {
         throw new Error(
           "No NIfTI (.nii / .nii.gz) or DICOM (.dcm) files found in the folder.",
@@ -382,7 +385,7 @@
       // CLEAR-SWI.jl writes it into settings_swi.txt, so read it while the raw
       // selection (which still holds non-NIfTI files) is in hand. On the ICE side
       // it is recovered from the header instead (see `resolveProduction`).
-      juliaFolder = detectJuliaWritesteps(files);
+      juliaFolder = detectJuliaWritesteps(files, echoCounts);
       // The scaling strength, from whichever side wrote it down. ICE records it
       // on the filtered-phase series' image type (`STRENGTH_15`), which survives
       // DICOM conversion in dcm2niix's `ImageTypeText` even though the standard
@@ -606,8 +609,8 @@
     <h1>CLEAR-SWI Viewer</h1>
     <p class="ruo-notice">Research use only. Not a medical device. Not intended for diagnosis, treatment or clinical decisions.</p>
     <p class="tagline">
-      Load a folder of CLEAR-SWI ICE outputs. Everything runs locally in the
-      browser — no upload, no network.
+      Load a folder of CLEAR-SWI outputs, from the scanner reconstruction or
+      CLEARSWI.jl. Everything runs locally in the browser: no upload, no network.
     </p>
   </header>
 
@@ -688,6 +691,7 @@
               {phaseIsFiltered}
               sensitivityAvailable={workerHasField}
               production={workerProduction}
+              iceUnits={!juliaFolder}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params

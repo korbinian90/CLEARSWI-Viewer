@@ -55,6 +55,16 @@ The left panel lists the full catalogue: outputs that are present can be opened,
 greyed out with a note on what they need (for example, R2\*, T2\* and M0 need at least three
 echoes).
 
+**CLEARSWI.jl.** The output of [CLEARSWI.jl](https://github.com/korbinian90/CLEARSWI.jl) 1.8.0
+supports the live recomputation when it was run with the `viewer_dir` option. Load the
+`viewer_dir` files (`combined_mag`, `sensitivity_corrected_mag`, `filtered_phase`,
+`voxelquality`, `estimator_mask`) together with the 4D multi-echo magnitude given to CLEARSWI.jl,
+named `mag`, `magnitude` or `aspireM`. The input phase (`phase`), the SWI and mIP (`swi`,
+`clearswi`, `mip`) and `settings_swi.txt` are recognised too; the scaling strength is read from
+`settings_swi.txt`, without it the slider starts at CLEARSWI.jl's default of 4. With CLEARSWI.jl's
+default options the recomputed phase mask matches its `swiphase`, and the recomputed SWI and mIP
+(over the same 7 slices) match its own up to one global intensity scale.
+
 ## Live recomputation
 
 With a 4D per-echo magnitude and a phase loaded, the right panel recomputes:

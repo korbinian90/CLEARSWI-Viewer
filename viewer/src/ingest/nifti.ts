@@ -64,6 +64,60 @@ function typedView(buf: ArrayBuffer, datatypeCode: number): ArrayLike<number> {
   }
 }
 
+/** Header sizes: NIfTI-1 (int16 dims at byte 40) and NIfTI-2 (int64 at 16). */
+const NIFTI1_HEADER = 348;
+const NIFTI2_HEADER = 540;
+
+/**
+ * The dims of a NIfTI-1 or NIfTI-2 file, `[nx, ny, nz, nt]`, from its header
+ * alone: at most the first 540 bytes are read (decompressed as far as needed),
+ * so this is cheap on a large 4D volume. Null when no header can be read.
+ */
+export async function readNiftiDims(
+  file: File,
+): Promise<[number, number, number, number] | null> {
+  try {
+    let head = new Uint8Array(await file.slice(0, NIFTI2_HEADER).arrayBuffer());
+    if (head[0] === 0x1f && head[1] === 0x8b) {
+      const reader = file.stream().pipeThrough(new DecompressionStream("gzip")).getReader();
+      const chunks: Uint8Array[] = [];
+      let n = 0;
+      while (n < NIFTI2_HEADER) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        n += value.length;
+      }
+      await reader.cancel().catch(() => undefined);
+      head = new Uint8Array(n);
+      let off = 0;
+      for (const c of chunks) {
+        head.set(c, off);
+        off += c.length;
+      }
+    }
+    if (head.length < NIFTI1_HEADER) return null;
+    const dv = new DataView(head.buffer, head.byteOffset, head.length);
+    let dim: (i: number) => number;
+    const size = (le: boolean) => dv.getInt32(0, le);
+    if (size(true) === NIFTI1_HEADER || size(false) === NIFTI1_HEADER) {
+      const le = size(true) === NIFTI1_HEADER;
+      dim = (i) => dv.getInt16(40 + 2 * i, le);
+    } else if (
+      (size(true) === NIFTI2_HEADER || size(false) === NIFTI2_HEADER) &&
+      head.length >= NIFTI2_HEADER
+    ) {
+      const le = size(true) === NIFTI2_HEADER;
+      dim = (i) => Number(dv.getBigInt64(16 + 8 * i, le));
+    } else {
+      return null;
+    }
+    return [dim(1) || 1, dim(2) || 1, dim(3) || 1, dim(0) >= 4 ? dim(4) || 1 : 1];
+  } catch {
+    return null;
+  }
+}
+
 /** Parse a NIfTI File into scaled Float32 voxel data + geometry. */
 export async function parseNifti(file: File): Promise<NiftiVolume> {
   let buf = await file.arrayBuffer();

@@ -632,7 +632,8 @@ const FIELD_EXPORT_HALF_LEVELS = 2048;
  * Returns null when the header carries no usable slope, or when the intercept
  * contradicts it (that means the series is not the filtered-phase export, or a
  * converter rewrote the scaling, and a silently wrong `m` would rescale the
- * whole tanh).
+ * whole tanh). The identity scaling (slope 1, intercept 0) is "no scaling", as
+ * CLEARSWI.jl writes its float `filtered_phase`, and carries no `m` either.
  */
 export function scaleFromRescale(
   slope: number | undefined,
@@ -640,6 +641,7 @@ export function scaleFromRescale(
 ): number | null {
   if (!Number.isFinite(slope as number) || !((slope as number) > 0)) return null;
   const s = slope as number;
+  if (s === 1 && !intercept) return null;
   const m = (s * FIELD_EXPORT_HALF_LEVELS) / FIELD_EXPORT_HALFRANGE_IN_M;
   if (Number.isFinite(intercept as number) && (intercept as number) !== 0) {
     const expected = -(s * FIELD_EXPORT_HALF_LEVELS);
@@ -1460,6 +1462,10 @@ export interface ProductionVolumes {
    *  must not be offered on top of it. */
   sourceRelaxation?: number | null;
   convention?: StrengthConvention;
+  /** Force the mask to 1 outside the display mask (the default, as ICE does).
+   *  CLEARSWI.jl applies its tanh everywhere, so a Julia folder, whose
+   *  estimator mask only stands in for the display mask, turns this off. */
+  neutralOutside?: boolean;
 }
 
 /** What the production path could and could not establish, for the UI to state
@@ -1814,7 +1820,7 @@ export function productionPhaseMask(
   if (w) {
     relaxTowardNeutral(out, w, type === "symmetrictanh" ? Math.tanh(1) : NEUTRAL_LEVEL);
   }
-  if (v.displayMask) applyNeutralOutside(out, v.displayMask);
+  if (v.displayMask && v.neutralOutside !== false) applyNeutralOutside(out, v.displayMask);
   return out;
 }
 

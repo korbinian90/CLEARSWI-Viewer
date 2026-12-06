@@ -175,6 +175,7 @@ export async function buildPipeline(
     // Julia has no separate display mask; the estimator mask stands in for
     // both roles there.
     displayMask: fit(dispMask) ?? fit(estMask),
+    neutralOutside: !(input.convention === "julia" && !dispMask),
     relaxWeight: fit(relaxW),
     phaseTrustWeight: fit(wPre),
     weightVq: fit(wVq),
@@ -184,7 +185,12 @@ export async function buildPipeline(
     // the grid as well as the voxels.
     dims: [mag.dims[0], mag.dims[1], mag.dims[2]],
     pixdimMm: phase.pixdimMm,
-    headerScale: scaleFromRescale(phase.sclSlope, phase.sclInter),
+    // Only the ICE export encodes `m` in its rescale; a CLEARSWI.jl header
+    // slope is the input's and says nothing about the tanh.
+    headerScale:
+      input.convention === "julia"
+        ? null
+        : scaleFromRescale(phase.sclSlope, phase.sclInter),
     declaredStrength: input.declaredStrength ?? null,
     sourceRelaxation: input.sourceRelaxation ?? null,
     convention: input.convention ?? "ice",

@@ -20,6 +20,7 @@
     phaseIsFiltered = false,
     sensitivityAvailable = false,
     production = null,
+    iceUnits = true,
     canSave = false,
     onSave,
     params = $bindable(),
@@ -46,6 +47,8 @@
      *  little of it, in which case the scale is estimated from the magnitude
      *  and the relaxation is unavailable. */
     production?: ProductionStatus | null;
+    /** True for scanner (ICE) outputs: the strength is also shown in ICE units. */
+    iceUnits?: boolean;
     /** True once a recomputed result exists and can be downloaded. */
     canSave?: boolean;
     /** Download the current recomputed volume (SWI or mIP) as NIfTI. */
@@ -313,7 +316,7 @@
       </label>
       {#if params.phaseStrength === 0}
         <p class="subhint">Strength 0: no phase weighting (SWI = magnitude).</p>
-      {:else}
+      {:else if iceUnits}
         <p class="subhint">ICE <code>scaling strength = {iceStrength}</code></p>
       {/if}
 

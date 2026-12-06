@@ -578,6 +578,53 @@ describe("detectJuliaWritesteps", () => {
   });
 });
 
+describe("CLEARSWI.jl viewer_dir folders", () => {
+  // What `Options(viewer_dir=...)` writes, plus the README's own output names
+  // and the inputs given to CLEARSWI.jl. The library writes no settings_swi.txt.
+  const VIEWER_DIR = [
+    "combined_mag",
+    "sensitivity_corrected_mag",
+    "filtered_phase",
+    "voxelquality",
+    "estimator_mask",
+  ];
+  const FOLDER = [...VIEWER_DIR, "swi", "mip", "Mag", "Phase"];
+
+  it("is recognised as Julia from its stems alone", () => {
+    expect(detectJuliaWritesteps(VIEWER_DIR.map((s) => named(`${s}.nii`)))).toBe(true);
+  });
+
+  it("labels every file", () => {
+    const byStem = classifyStems(FOLDER);
+    expect(Object.fromEntries(byStem)).toEqual({
+      combined_mag: "combined_mag",
+      sensitivity_corrected_mag: "sensitivity_corrected_mag",
+      filtered_phase: "clearswi_filtered_phase",
+      voxelquality: "voxelquality",
+      estimator_mask: "romeo_estimator_mask",
+      swi: "clearswi",
+      mip: "clearswi_mip",
+      Mag: "input_mag_echoes",
+      Phase: "input_phase_echoes",
+    });
+  });
+
+  it("takes the 4D input as the magnitude, not the 3D combined_mag", () => {
+    const res = classify(FOLDER.map((s) => named(`${s}.nii`)));
+    const role = (stem: string) =>
+      res.find((r) => r.stem === stem)?.kind?.recomputeInput ?? null;
+    expect(role("combined_mag")).toBe("echoCombined");
+    expect(role("Mag")).toBe("magnitude");
+    expect(role("filtered_phase")).toBe("filteredPhase");
+  });
+
+  it("leaves an ICE folder with the same postfixes alone", () => {
+    const proto = "proto_CLEAR-SWI";
+    const stems = [`${proto}_filtered_phase`, `${proto}_Romeo_VoxelQuality`];
+    expect(detectJuliaWritesteps(stems.map((s) => named(`${s}.nii`)))).toBe(false);
+  });
+});
+
 describe("classify: plain NIfTI folders", () => {
   it("classifies by filename when there is no sidecar", () => {
     const byStem = classifyStems(["proto_Aspire_M", "proto_Romeo_B0"]);
