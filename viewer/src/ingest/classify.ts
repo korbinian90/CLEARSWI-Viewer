@@ -504,6 +504,30 @@ export const OUTPUT_CATALOG: OutputKind[] = [
     patterns: ["_m0"],
     requirement: "Needs ≥3 echoes",
   },
+
+  // ---- Standard SWI, for comparison ----------------------------------------
+  // An SWI that is not a CLEAR-SWI output: the scanner's own SWI series, or any
+  // SWI NIfTI named as such (see `matchStandardSwi`). Display only. No
+  // `recomputeInput`, and its own ids, so it can sit next to the CLEAR-SWI
+  // without feeding the recompute or taking the CLEAR-SWI's slot.
+  {
+    id: "standard_swi",
+    label: "Standard SWI",
+    group: "Comparison",
+    role: "swi",
+    defaultColormap: "gray",
+    patterns: ["swi_images"],
+    requirement: "Load a standard SWI to compare",
+  },
+  {
+    id: "standard_swi_mip",
+    label: "Standard SWI mIP",
+    group: "Comparison",
+    role: "mip",
+    defaultColormap: "gray",
+    patterns: ["mip_images(sw", "mip_images_sw"],
+    requirement: "Load a standard SWI mIP to compare",
+  },
 ];
 
 /** DICOM header fields used for classification, read from the dcm2niix BIDS
@@ -568,6 +592,10 @@ function isNifti(name: string): boolean {
  *
  * Ties on position go to the longer (more specific) pattern, then to catalogue
  * order, so `_clear_swi_mag` still beats `_clear_swi` at the same offset.
+ *
+ * A standard-SWI name is the one full match a cut-short postfix after it
+ * outranks: `Research_SWI_Images_filtered_pha` is the filtered phase of a
+ * protocol named `Research_SWI_Images`.
  */
 export function matchKind(stem: string): OutputKind | null {
   const norm = normalize(stem);
@@ -592,7 +620,10 @@ export function matchKind(stem: string): OutputKind | null {
     }
     order++;
   }
-  return best?.kind ?? matchTruncatedKind(norm);
+  if (best && best.kind.group !== "Comparison") return best.kind;
+  const cut = matchTruncatedKind(norm);
+  if (best && !(cut && cut.start >= best.pos + best.len)) return best.kind;
+  return cut?.kind ?? null;
 }
 
 /** Characters required after the leading `_` before a cut-short tail is trusted.
@@ -606,13 +637,14 @@ const MIN_TRUNCATED_TAIL = 4;
  * `Research_…_NE8_G2_Laplacia`, whose tail is a strict prefix of
  * `_laplacianunwrapped` and matches nothing outright.
  *
- * Only reached when no pattern matched in full, so a real postfix can never lose
- * to a guess. Tails are tried rightmost-first (the truncated postfix is at the
+ * Only reached when no pattern matched in full, or only a standard-SWI name did
+ * (see `matchKind`), so a real postfix can never lose to a guess. Tails are tried rightmost-first (the truncated postfix is at the
  * end) and a tail that prefixes patterns from more than one kind is refused
  * rather than guessed: `_clear_swi` prefixes `_clear_swi_mag`, `_clear_swi_mip`
  * and `_clear_swi_phasemask`, and there is no way to tell which was intended.
+ * Returns the kind and the offset of the tail that matched.
  */
-function matchTruncatedKind(norm: string): OutputKind | null {
+function matchTruncatedKind(norm: string): { kind: OutputKind; start: number } | null {
   for (let i = norm.length - 1; i >= 0; i--) {
     if (norm[i] !== "_") continue;
     const tail = norm.slice(i);
@@ -626,7 +658,7 @@ function matchTruncatedKind(norm: string): OutputKind | null {
         }
       }
     }
-    if (hit) return hit;
+    if (hit) return { kind: hit, start: i };
   }
   return null;
 }
@@ -634,6 +666,23 @@ function matchTruncatedKind(norm: string): OutputKind | null {
 const BY_ID = new Map(OUTPUT_CATALOG.map((k) => [k.id, k]));
 function kindById(id: string): OutputKind | null {
   return BY_ID.get(id) ?? null;
+}
+
+/**
+ * Last resort for a name the catalogue does not know: an SWI that is not a
+ * CLEAR-SWI output, e.g. `sub-01_swi` or `t2_swi_tra_minIP`. Needs `swi` as a
+ * word of its own, not as the first word, and no `clear` anywhere: ICE names
+ * keep their `CLEAR-SWI` even when cut short, and CLEARSWI.jl's names (`swi`,
+ * `swi_final` and variants of them) lead with `swi`. Only called once every
+ * catalogue rule has failed.
+ */
+export function matchStandardSwi(stem: string): OutputKind | null {
+  const words = normalize(stem).split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.slice(1).includes("swi") || words.some((w) => w.includes("clear"))) {
+    return null;
+  }
+  const mip = words.some((w) => w === "mip" || w === "minip" || w === "mnip");
+  return kindById(mip ? "standard_swi_mip" : "standard_swi");
 }
 
 /**
@@ -698,7 +747,13 @@ export function classifyWithMeta(
     const n = normalize(s);
     return protocol && n.startsWith(protocol + "_") ? n.slice(protocol.length) : n;
   };
-  const byName = (desc && matchKind(trim(desc))) || matchKind(trim(stem));
+  const byName =
+    (desc && matchKind(trim(desc))) ||
+    matchKind(trim(stem)) ||
+    // Before ImageType: a standard SWI carries the same `SWI` marker as the
+    // CLEAR-SWI, so only its name can keep it out of the CLEAR-SWI's slot.
+    (desc && matchStandardSwi(trim(desc))) ||
+    matchStandardSwi(trim(stem));
   const byType = it.length ? classifyByImageType(it) : null;
 
   // When the name resolves to the generic SWI but ImageType *positively*
@@ -706,8 +761,12 @@ export function classifyWithMeta(
   // phase), trust ImageType. We deliberately do NOT downgrade to a product image
   // on the mere absence of an `SWI` marker: some recons tag the CLEAR-SWI output
   // without one, and mislabelling the real SWI as a product hides it entirely.
+  // The same holds for a name read as a standard SWI: those name rules are
+  // heuristics and never outrank an explicit ASPIRE/GlobalScaling marker.
   if (
-    byName?.id === "clearswi" &&
+    (byName?.id === "clearswi" ||
+      byName?.id === "standard_swi" ||
+      byName?.id === "standard_swi_mip") &&
     (byType?.id === "combined_mag" || byType?.id === "combined_phase")
   ) {
     return byType;
@@ -1011,7 +1070,22 @@ export function classify(
     });
 
   const { value: protocol, fromHeader } = protocolPrefix(items);
-  const exempt = (n: string) => !fromHeader && EXACT_NAMES.has(n);
+  // A guessed protocol that reads as a standard SWI (`sub-01_swi` beside
+  // `sub-01_swi_mip`) is not a protocol: those are standard SWI images, and the
+  // bare one must not become a product magnitude, which would feed the recompute.
+  // Unless a sibling is a CLEAR-SWI output (`t2_swi_filtered_phase`): then it
+  // is the protocol, and the bare series its product image. A standard SWI
+  // sibling (`t2_swi_mIP_Images(SW)`) is no such evidence.
+  const swiProtocol =
+    !fromHeader &&
+    !!protocol &&
+    matchStandardSwi(protocol) !== null &&
+    !items.some((i) => {
+      if (!i.norm.startsWith(protocol + "_")) return false;
+      const k = matchKind(i.norm);
+      return k !== null && k.group !== "Comparison";
+    });
+  const exempt = (n: string) => !fromHeader && (EXACT_NAMES.has(n) || swiProtocol);
   // Provenance decides only the recompute *roles* below (see `JULIA_STEM_ROLE`).
   // It deliberately does NOT gate the bare-protocol product-image rule: that rule
   // is already inert on a writesteps folder, because `protocolPrefix` only ever
@@ -1030,7 +1104,12 @@ export function classify(
     } else {
       kind = m
         ? classifyWithMeta(m, stem, fromHeader ? protocol : "")
-        : matchKind(stem);
+        : // A name extending the guessed protocol is an output of that protocol,
+          // not a standard SWI, whatever its words.
+          (matchKind(stem) ??
+          (protocol && norm.startsWith(protocol + "_") && !swiProtocol
+            ? null
+            : matchStandardSwi(stem)));
     }
     // Re-point the two stems whose recompute role depends on which pipeline wrote
     // the folder (see JULIA_STEM_ROLE). Copy rather than mutate: the catalogue

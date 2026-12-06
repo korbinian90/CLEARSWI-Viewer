@@ -13,6 +13,7 @@ import {
   wantsColorbar,
   type DicomMeta,
 } from "./classify";
+import { selectRecomputeInputs } from "./recomputeInputs";
 import { named } from "../testing/fixtures";
 
 /** id of the kind a stem matches, or null. */
@@ -622,6 +623,97 @@ describe("CLEARSWI.jl viewer_dir folders", () => {
     const proto = "proto_CLEAR-SWI";
     const stems = [`${proto}_filtered_phase`, `${proto}_Romeo_VoxelQuality`];
     expect(detectJuliaWritesteps(stems.map((s) => named(`${s}.nii`)))).toBe(false);
+  });
+});
+
+describe("standard SWI, for comparison", () => {
+  it("labels a standard SWI and its mIP by name", () => {
+    expect(idOf("SWI_Images")).toBe("standard_swi");
+    expect(idOf("mIP_Images(SW)")).toBe("standard_swi_mip");
+    expect(idOf("mIP_Images_SW_")).toBe("standard_swi_mip");
+    const byStem = classifyStems(["sub-01_swi", "t2_swi_tra_minIP"]);
+    expect(byStem.get("sub-01_swi")).toBe("standard_swi");
+    expect(byStem.get("t2_swi_tra_minIP")).toBe("standard_swi_mip");
+  });
+
+  it("keeps the CLEAR-SWI names as the CLEAR-SWI", () => {
+    const byStem = classifyStems(["swi", "mip", "proto_CLEAR-SWI", "swi_final_v2"]);
+    expect(byStem.get("swi")).toBe("clearswi");
+    expect(byStem.get("mip")).toBe("clearswi_mip");
+    expect(byStem.get("proto_CLEAR-SWI")).toBe("clearswi");
+    expect(byStem.get("swi_final_v2")).toBeNull();
+  });
+
+  it("reads a cut-short postfix after SWI_Images as that output", () => {
+    // A protocol named `Research_SWI_Images`, its postfix cut at 64 characters.
+    const byStem = classifyStems(["Research_SWI_Images_Aspire_M", "Research_SWI_Images_filtered_pha"]);
+    expect(byStem.get("Research_SWI_Images_Aspire_M")).toBe("combined_mag");
+    expect(byStem.get("Research_SWI_Images_filtered_pha")).toBe("clearswi_filtered_phase");
+  });
+
+  it("does not take a standard SWI pair for a protocol and its product image", () => {
+    // `sub-01_swi_mip` extends `sub-01_swi`, which is how a protocol prefix looks.
+    const byStem = classifyStems(["sub-01_swi", "sub-01_swi_mip"]);
+    expect(byStem.get("sub-01_swi")).toBe("standard_swi");
+    expect(byStem.get("sub-01_swi_mip")).toBe("standard_swi_mip");
+  });
+
+  it("keeps the product image of a protocol named like an SWI", () => {
+    // CLEAR-SWI outputs extend `t2_swi`, so it is their protocol, not a
+    // standard SWI, and its bare series is the product magnitude.
+    const byStem = classifyStems(["t2_swi", "t2_swi_filtered_phase", "t2_swi_EchoCombined"]);
+    expect(byStem.get("t2_swi")).toBe("product_mag");
+    expect(byStem.get("t2_swi_filtered_phase")).toBe("clearswi_filtered_phase");
+    expect(byStem.get("t2_swi_EchoCombined")).toBe("echo_combined");
+    const inputs = selectRecomputeInputs(
+      classify(["t2_swi", "t2_swi_filtered_phase"].map((s) => named(`${s}.nii`))),
+    );
+    expect(inputs.mag?.stem).toBe("t2_swi");
+    expect(inputs.available).toBe(true);
+  });
+
+  it("keeps an SWI-named pair of standard SWI images as comparison volumes", () => {
+    const byStem = classifyStems(["t2_swi", "t2_swi_mIP_Images(SW)"]);
+    expect(byStem.get("t2_swi")).toBe("standard_swi");
+    expect(byStem.get("t2_swi_mIP_Images(SW)")).toBe("standard_swi_mip");
+  });
+
+  it("is not the CLEAR-SWI although its ImageType says SWI", () => {
+    const swiType = { imageType: ["ORIGINAL", "PRIMARY", "M", "SWI"] };
+    const proto = "proto_CLEAR-SWI";
+    const stems = ["SWI_Images", "mIP_Images(SW)", `${proto}_CLEAR-SWI`];
+    const byStem = classifyStems(stems, {
+      SWI_Images: { ...swiType, seriesDescription: "SWI_Images" },
+      "mIP_Images(SW)": { ...swiType, seriesDescription: "mIP_Images(SW)" },
+      [`${proto}_CLEAR-SWI`]: { ...swiType, seriesDescription: `${proto}_CLEAR-SWI` },
+    });
+    expect(byStem.get("SWI_Images")).toBe("standard_swi");
+    expect(byStem.get("mIP_Images(SW)")).toBe("standard_swi_mip");
+    expect(byStem.get(`${proto}_CLEAR-SWI`)).toBe("clearswi");
+  });
+
+  it("yields to an explicit ASPIRE marker in the image type", () => {
+    const byStem = classifyStems(["Research_SWI", "SWI_Images_P"], {
+      Research_SWI: {
+        seriesDescription: "Research_SWI",
+        imageType: ["ORIGINAL", "PRIMARY", "M", "ASPIRE", "GLOBALSCALING"],
+      },
+      SWI_Images_P: {
+        seriesDescription: "SWI_Images_P",
+        imageType: ["ORIGINAL", "PRIMARY", "P", "ASPIRE"],
+      },
+    });
+    expect(byStem.get("Research_SWI")).toBe("combined_mag");
+    expect(byStem.get("SWI_Images_P")).toBe("combined_phase");
+  });
+
+  it("has no recompute role and a group of its own", () => {
+    for (const id of ["standard_swi", "standard_swi_mip"]) {
+      const kind = OUTPUT_CATALOG.find((k) => k.id === id);
+      expect(kind?.recomputeInput).toBeUndefined();
+      expect(kind?.group).toBe("Comparison");
+    }
+    expect(OUTPUT_GROUPS).toContain("Comparison");
   });
 });
 
