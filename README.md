@@ -12,7 +12,14 @@ and minimum-intensity projection) can be recomputed live with sliders.
 Everything runs client-side: no server, no upload, no network access. The app builds to a single
 self-contained `index.html` that opens from the local file system.
 
-## Quick start
+## Use it
+
+- Online: <https://korbinian90.github.io/CLEARSWI-Viewer/>, the latest release. The page only reads
+  the files you drop into it, in your browser; nothing is uploaded.
+- Offline: download the HTML file from the [latest release](https://github.com/korbinian90/CLEARSWI-Viewer/releases/latest)
+  and open it in a current desktop browser with WebGL2.
+
+## Build from source
 
 Requires Node.js (CI uses version 24).
 
