@@ -50,7 +50,7 @@ jobs:
       # The product IS this one file: publishing it per run means any commit can
       # be opened in a browser without a local toolchain.
       - name: Upload the single-file viewer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: clearswi-viewer-${{ github.sha }}
           path: viewer/dist/index.html
