@@ -137,6 +137,20 @@
       .catch((err: unknown) => console.error("setVolume(window) failed:", err));
   }
 
+  // Change the colormap but keep the window. NiiVue's CT presets carry their
+  // own Hounsfield window (180..600 for Ct_bones), which would otherwise replace
+  // the displayed one and be stored as if the user had dragged it.
+  function applyColormap(cm: string): Promise<void> {
+    const v = nv?.volumes?.[0];
+    if (!nv || !v) return Promise.resolve();
+    const lo = v.calMin;
+    const hi = v.calMax;
+    applyingWindow = [lo, hi];
+    const done = nv.setVolume(0, { colormap: cm, calMin: lo, calMax: hi });
+    applyingWindow = null;
+    return done;
+  }
+
   /** Drop the user's window for the shown volume and restore the automatic one. */
   function resetWindow() {
     userWindows.delete(loadedName);
@@ -276,7 +290,8 @@
     const reloaded = volume;
     const name = volumeName;
     nv
-      .loadVolumes([{ url: volume, name, colormap }])
+      // NaN bounds ask for the image's own window rather than a CT preset's.
+      .loadVolumes([{ url: volume, name, colormap, calMin: NaN, calMax: NaN }])
       .then(() => {
         loadedVolume = reloaded;
         loadedName = name;
@@ -310,7 +325,7 @@
   $effect(() => {
     const cm = colormap;
     if (!nv || !ready || nv.volumes.length === 0) return;
-    nv.setVolume(0, { colormap: cm }).catch((err: unknown) =>
+    applyColormap(cm).catch((err: unknown) =>
       console.error("setVolume(colormap) failed:", err),
     );
   });
