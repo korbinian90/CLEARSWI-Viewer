@@ -543,7 +543,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Source: https://github.com/niivue/niivue
 
-_No licence file shipped in the package; licence as declared above._
+_No licence file shipped in the package. It is published from the NiiVue repository under the BSD 2-Clause License reproduced for @niivue/niivue above (Copyright (c) 2026, NiiVue)._
 
 ### @sveltejs/acorn-typescript 1.0.13 (MIT)
 
