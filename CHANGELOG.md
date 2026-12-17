@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- NiiVue updated from 1.0.0-rc.11 to 1.0.0-rc.295, still pinned to an exact version and still on
+  the WebGL2 backend.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added
