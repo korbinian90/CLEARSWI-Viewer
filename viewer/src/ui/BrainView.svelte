@@ -220,6 +220,9 @@
       // (the "jumping between two slices" / back-and-forth shift). Snapping steps
       // cleanly one voxel at a time.
       isSnapToVoxelCenters: true,
+      // Letterbox a single 2D view to its mm aspect ratio, as zoomBy() assumes,
+      // instead of stretching the tile (and its scroll area) over the canvas.
+      isSingleViewFillCanvas: false,
     });
 
     const onLocationChange = (event: CustomEvent<NiiVueLocation>) => {
