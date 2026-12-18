@@ -14,3 +14,10 @@ declare module "*?worker&inline" {
   const workerConstructor: { new (): Worker };
   export default workerConstructor;
 }
+
+// Svelte components imported from .ts files.
+declare module "*.svelte" {
+  import type { Component } from "svelte";
+  const component: Component;
+  export default component;
+}
