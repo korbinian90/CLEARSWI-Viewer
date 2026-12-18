@@ -15,6 +15,10 @@ updates:
     directory: '/viewer'
     schedule:
       interval: 'monthly'
+    ignore:
+      # TypeScript 7 does not type-check .svelte files yet (svelte-check support is experimental).
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
     groups:
       npm:
         patterns:
