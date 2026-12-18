@@ -17,9 +17,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # Vite 8 needs ^20.19 || >=22.12. Pinning the major to 24 matches the
           # local toolchain and does not depend on the floating `22` alias
@@ -50,8 +50,55 @@ jobs:
       # The product IS this one file: publishing it per run means any commit can
       # be opened in a browser without a local toolchain.
       - name: Upload the single-file viewer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: clearswi-viewer-${{ github.sha }}
           path: viewer/dist/index.html
           if-no-files-found: error
+
+  dependabot-metadata:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      update-type: ${{ steps.metadata.outputs.update-type }}
+      package-ecosystem: ${{ steps.metadata.outputs.package-ecosystem }}
+    steps:
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+  # Squash-merges minor and patch updates once the build passed; majors and
+  # GitHub Actions updates (the default token cannot merge workflow changes)
+  # stay for a person. No third-party action runs here, so only gh sees the
+  # write token.
+  dependabot-merge:
+    needs: [build, dependabot-metadata]
+    if: >-
+      needs.dependabot-metadata.outputs.package-ecosystem != 'github_actions' &&
+      (needs.dependabot-metadata.outputs.update-type == 'version-update:semver-minor' ||
+      needs.dependabot-metadata.outputs.update-type == 'version-update:semver-patch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - run: |
+          # Every commit has to be a verified Dependabot commit.
+          others=$(gh api --paginate "$PR_API/commits" --jq "$NOT_DEPENDABOT")
+          test -z "$others"
+          gh pr merge --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_API: ${{ github.event.pull_request.url }}
+          NOT_DEPENDABOT: >-
+            .[] | select(.author.login != "dependabot[bot]" or
+            .commit.verification.verified != true) | .sha

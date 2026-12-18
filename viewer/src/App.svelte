@@ -18,6 +18,7 @@
     type OutputUnits,
     type DicomMeta,
   } from "./ingest/classify";
+  import { untrack } from "svelte";
   import { convertDicomFolder, isDicomName } from "./ingest/dcm2niix";
   import { presentById, selectRecomputeInputs } from "./ingest/recomputeInputs";
   import {
@@ -584,6 +585,8 @@
       activeIsQuantitative = false;
       return;
     }
+    // The caption's range belongs to the volume shown; the next load reports anew.
+    if (sel.file !== untrack(() => activeFile)) activeRange = null;
     activeFile = sel.file;
     activeName = sel.name;
     activeDefaultColormap = sel.kind?.defaultColormap ?? "gray";

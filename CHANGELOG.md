@@ -6,6 +6,16 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- NiiVue updated from 1.0.0-rc.11 to 1.0.0-rc.295, still pinned to an exact version and still on
+  the WebGL2 backend.
+
+### Fixed
+
+- The colorbar caption of a quantitative output (R2*, T2*, B0, ...) now shows the displayed range
+  as soon as the output is loaded, instead of only after the window was changed by dragging.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added

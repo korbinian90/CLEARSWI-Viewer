@@ -8,7 +8,7 @@
   // WebGPU is not available.
   import { onMount } from "svelte";
   import NiiVueGPU from "@niivue/niivue/webgl2";
-  import type { NiiVueLocation } from "@niivue/niivue/webgl2";
+  import type { NiiVueLocation, VolumeUpdatedDetail } from "@niivue/niivue/webgl2";
 
   export interface PickedLocation {
     voxel: [number, number, number];
@@ -137,6 +137,20 @@
       .catch((err: unknown) => console.error("setVolume(window) failed:", err));
   }
 
+  // Change the colormap but keep the window. NiiVue's CT presets carry their
+  // own Hounsfield window (180..600 for Ct_bones), which would otherwise replace
+  // the displayed one and be stored as if the user had dragged it.
+  function applyColormap(cm: string): Promise<void> {
+    const v = nv?.volumes?.[0];
+    if (!nv || !v) return Promise.resolve();
+    const lo = v.calMin;
+    const hi = v.calMax;
+    applyingWindow = [lo, hi];
+    const done = nv.setVolume(0, { colormap: cm, calMin: lo, calMax: hi });
+    applyingWindow = null;
+    return done;
+  }
+
   /** Drop the user's window for the shown volume and restore the automatic one. */
   function resetWindow() {
     userWindows.delete(loadedName);
@@ -149,17 +163,14 @@
 
   function applyPan() {
     if (!nv) return;
-    (nv as unknown as { pan2Dxyzmm: number[] }).pan2Dxyzmm = [...pan2D];
+    nv.pan2Dxyzmm = [...pan2D];
     zoomLevel = pan2D[3];
-    nv.drawScene?.();
   }
 
   /** Zoom the 2D slices by `factor`, keeping the crosshair point fixed on screen. */
   function zoomBy(factor: number) {
     if (!nv) return;
-    const cur = Array.from(
-      (nv as unknown as { pan2Dxyzmm: ArrayLike<number> }).pan2Dxyzmm,
-    );
+    const cur = Array.from(nv.pan2Dxyzmm);
     const z = Math.max(1, Math.min(10, Math.round(cur[3] * factor * 10) / 10));
     if (z === 1) return resetZoom();
     // NiiVue shows the window [c - R/z - pan, c + R/z - pan] about the volume
@@ -192,10 +203,8 @@
   function reportRange() {
     const v = nv?.volumes?.[0];
     if (!v) return;
-    // cal_min / cal_max are loosely typed in this NiiVue build, so coerce
-    // rather than trust the declaration.
-    const lo = Number(v.cal_min);
-    const hi = Number(v.cal_max);
+    const lo = v.calMin;
+    const hi = v.calMax;
     if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) onRange?.(lo, hi);
   }
 
@@ -211,6 +220,9 @@
       // (the "jumping between two slices" / back-and-forth shift). Snapping steps
       // cleanly one voxel at a time.
       isSnapToVoxelCenters: true,
+      // Letterbox a single 2D view to its mm aspect ratio, as zoomBy() assumes,
+      // instead of stretching the tile (and its scroll area) over the canvas.
+      isSingleViewFillCanvas: false,
     });
 
     const onLocationChange = (event: CustomEvent<NiiVueLocation>) => {
@@ -225,12 +237,7 @@
     };
 
     // A contrast / windowing drag (right mouse button) on volume 0.
-    const onVolumeUpdated = (
-      event: CustomEvent<{
-        volumeIndex: number;
-        changes?: { calMin?: number; calMax?: number };
-      }>,
-    ) => {
+    const onVolumeUpdated = (event: CustomEvent<VolumeUpdatedDetail>) => {
       const d = event.detail;
       if (applyingWindow || d?.volumeIndex !== 0 || !loadedName) return;
       const lo = Number(d.changes?.calMin);
@@ -286,7 +293,8 @@
     const reloaded = volume;
     const name = volumeName;
     nv
-      .loadVolumes([{ url: volume, name, colormap }])
+      // NaN bounds ask for the image's own window rather than a CT preset's.
+      .loadVolumes([{ url: volume, name, colormap, calMin: NaN, calMax: NaN }])
       .then(() => {
         loadedVolume = reloaded;
         loadedName = name;
@@ -320,7 +328,7 @@
   $effect(() => {
     const cm = colormap;
     if (!nv || !ready || nv.volumes.length === 0) return;
-    nv.setVolume(0, { colormap: cm }).catch((err: unknown) =>
+    applyColormap(cm).catch((err: unknown) =>
       console.error("setVolume(colormap) failed:", err),
     );
   });
