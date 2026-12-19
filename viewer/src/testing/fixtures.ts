@@ -97,6 +97,43 @@ export function makeRawNifti(
   return new File([ab], name, { type: "application/octet-stream" });
 }
 
+/** A float32 NIfTI-2 file with the given voxel size and srow offsets: a
+ *  diagonal sform (`pixdim` on the diagonal, `offset` in the last column) and a
+ *  matching qform (identity rotation), as a hand-converted input would carry. */
+export function makeNifti2(
+  name: string,
+  dims: [number, number, number, number],
+  data: Float32Array,
+  pixdim: [number, number, number] = [1, 1, 1],
+  offset: [number, number, number] = [0, 0, 0],
+): File {
+  const VOX_OFFSET = 544;
+  const ab = new ArrayBuffer(VOX_OFFSET + data.length * 4);
+  const dv = new DataView(ab);
+  const LE = true;
+  dv.setInt32(0, 540, LE); // sizeof_hdr
+  [0x6e, 0x2b, 0x32, 0x00, 0x0d, 0x0a, 0x1a, 0x0a].forEach((b, i) =>
+    dv.setUint8(4 + i, b),
+  ); // magic "n+2\0\r\n\032\n"
+  dv.setInt16(12, 16, LE); // datatype = DT_FLOAT32
+  dv.setInt16(14, 32, LE); // bitpix
+  const dim = [dims[3] > 1 ? 4 : 3, dims[0], dims[1], dims[2], dims[3], 1, 1, 1];
+  dim.forEach((d, i) => dv.setBigInt64(16 + 8 * i, BigInt(d), LE));
+  [1, ...pixdim, 1, 1, 1, 1].forEach((p, i) => dv.setFloat64(104 + 8 * i, p, LE));
+  dv.setBigInt64(168, BigInt(VOX_OFFSET), LE); // vox_offset
+  dv.setFloat64(176, 1, LE); // scl_slope
+  dv.setInt32(344, 1, LE); // qform_code
+  dv.setInt32(348, 2, LE); // sform_code
+  offset.forEach((o, i) => dv.setFloat64(376 + 8 * i, o, LE)); // qoffset_x/y/z
+  for (let r = 0; r < 3; r++) {
+    dv.setFloat64(400 + 32 * r + 8 * r, pixdim[r], LE); // srow diagonal
+    dv.setFloat64(400 + 32 * r + 24, offset[r], LE); // srow offset
+  }
+  dv.setInt32(500, 10, LE); // xyzt_units = mm + s
+  new Float32Array(ab, VOX_OFFSET, data.length).set(data);
+  return new File([ab], name, { type: "application/octet-stream" });
+}
+
 /** A `File` stub for classifier tests, which only ever read `.name`. */
 export function named(name: string): File {
   return new File([new Uint8Array(0)], name);
@@ -131,27 +168,4 @@ export function pearson(a: ArrayLike<number>, b: ArrayLike<number>): number {
     db += y * y;
   }
   return num / Math.sqrt(da * db);
-}
-
-/** A minimal NIfTI-2 (`n+2`, 540-byte header, int64 dims) float32 file. */
-export function makeNifti2(
-  name: string,
-  dims: [number, number, number, number],
-  data: Float32Array,
-): File {
-  const VOX_OFFSET = 544;
-  const ab = new ArrayBuffer(VOX_OFFSET + data.length * 4);
-  const dv = new DataView(ab);
-  const LE = true;
-  dv.setInt32(0, 540, LE); // sizeof_hdr
-  new Uint8Array(ab, 4, 8).set([0x6e, 0x2b, 0x32, 0, 0x0d, 0x0a, 0x1a, 0x0a]); // magic "n+2"
-  dv.setInt16(12, 16, LE); // datatype float32
-  dv.setInt16(14, 32, LE); // bitpix
-  dv.setBigInt64(16, BigInt(dims[3] > 1 ? 4 : 3), LE);
-  for (let i = 0; i < 4; i++) dv.setBigInt64(24 + 8 * i, BigInt(dims[i]), LE);
-  for (let i = 0; i < 8; i++) dv.setFloat64(104 + 8 * i, 1, LE); // pixdim
-  dv.setBigInt64(168, BigInt(VOX_OFFSET), LE);
-  dv.setFloat64(176, 1, LE); // scl_slope
-  new Float32Array(ab, VOX_OFFSET).set(data);
-  return new File([ab], name);
 }
