@@ -1,8 +1,8 @@
-// NIfTI-1 read / write helpers.
+// NIfTI read / write helpers.
 //
-// Reading uses nifti-reader-js (handles .nii and gz-compressed .nii.gz, plus
-// every common datatype) and returns the voxel data as scaled Float32 along
-// with the raw header bytes. Writing clones those source header bytes verbatim
+// Reading uses nifti-reader-js (handles NIfTI-1 and NIfTI-2, .nii and
+// gz-compressed .nii.gz, plus every common datatype) and returns the voxel data
+// as scaled Float32 along with the header as NIfTI-1 bytes. Writing clones those source header bytes verbatim
 // and patches only the few fields that change (dims collapsed to 3D, datatype
 // forced to FLOAT32, scaling reset), so the spatial geometry (srow / qform /
 // pixdim) is preserved byte-for-byte and the recomputed volume aligns exactly
@@ -19,8 +19,8 @@ export interface NiftiVolume {
   dims: [number, number, number, number];
   /** nx * ny * nz (voxels in one echo / 3D volume). */
   nxyz: number;
-  /** First 348 header bytes of the decompressed source, kept so encodeSwi can
-   *  reuse the exact geometry. */
+  /** The source header as 348 NIfTI-1 bytes (verbatim for a NIfTI-1 source,
+   *  converted from a NIfTI-2 one), kept so encodeSwi can reuse the geometry. */
   headerBytes: Uint8Array;
   /** Source header endianness (NIfTI is virtually always little-endian). */
   littleEndian: boolean;
@@ -118,6 +118,74 @@ export async function readNiftiDims(
   }
 }
 
+/**
+ * The source's geometry as a 348-byte NIfTI-1 header. A NIfTI-1 source is
+ * returned verbatim; a NIfTI-2 source (int64 dims, float64 pixdim and srow, all
+ * at other offsets) is rewritten field by field, since copying its first 348
+ * bytes would put NIfTI-2 fields at NIfTI-1 offsets and leave the written
+ * volume with zero spacing and a zero affine. float64 -> float32 is the only
+ * precision lost, well below a voxel.
+ */
+function nifti1HeaderBytes(
+  header: nifti.NIFTI1,
+  buf: ArrayBuffer,
+  name: string,
+): Uint8Array {
+  if (!nifti.isNIFTI2(buf)) return new Uint8Array(buf.slice(0, NIFTI1_HEADER));
+  const out = new Uint8Array(NIFTI1_HEADER);
+  const dv = new DataView(out.buffer);
+  const LE = header.littleEndian;
+  const int16 = (off: number, v: number, what: string) => {
+    if (!Number.isInteger(v) || v < -32768 || v > 32767) {
+      throw new Error(`${name}: NIfTI-2 ${what} ${v} does not fit a NIfTI-1 header`);
+    }
+    dv.setInt16(off, v, LE);
+  };
+  const text = (off: number, len: number, s: string) => {
+    for (let i = 0; i < Math.min(len - 1, s.length); i++) {
+      dv.setUint8(off + i, s.charCodeAt(i) & 0x7f);
+    }
+  };
+  dv.setInt32(0, NIFTI1_HEADER, LE); // sizeof_hdr
+  dv.setUint8(39, header.dim_info & 0xff);
+  for (let i = 0; i < 8; i++) int16(40 + 2 * i, header.dims[i] ?? 0, `dim[${i}]`);
+  dv.setFloat32(56, header.intent_p1, LE);
+  dv.setFloat32(60, header.intent_p2, LE);
+  dv.setFloat32(64, header.intent_p3, LE);
+  int16(68, header.intent_code, "intent_code");
+  int16(70, header.datatypeCode, "datatype");
+  int16(72, header.numBitsPerVoxel, "bitpix");
+  int16(74, header.slice_start, "slice_start");
+  for (let i = 0; i < 8; i++) dv.setFloat32(76 + 4 * i, header.pixDims[i] ?? 0, LE);
+  dv.setFloat32(108, NIFTI1_HEADER + 4, LE); // vox_offset; callers re-set it
+  dv.setFloat32(112, header.scl_slope, LE);
+  dv.setFloat32(116, header.scl_inter, LE);
+  int16(120, header.slice_end, "slice_end");
+  dv.setUint8(122, header.slice_code & 0xff);
+  dv.setUint8(123, header.xyzt_units & 0xff);
+  dv.setFloat32(124, header.cal_max, LE);
+  dv.setFloat32(128, header.cal_min, LE);
+  dv.setFloat32(132, header.slice_duration, LE);
+  dv.setFloat32(136, header.toffset, LE);
+  text(148, 80, header.description ?? "");
+  text(228, 24, header.aux_file ?? "");
+  int16(252, header.qform_code, "qform_code");
+  int16(254, header.sform_code, "sform_code");
+  dv.setFloat32(256, header.quatern_b, LE);
+  dv.setFloat32(260, header.quatern_c, LE);
+  dv.setFloat32(264, header.quatern_d, LE);
+  dv.setFloat32(268, header.qoffset_x, LE);
+  dv.setFloat32(272, header.qoffset_y, LE);
+  dv.setFloat32(276, header.qoffset_z, LE);
+  // nifti-reader-js reads the NIfTI-2 srow rows into the top of `affine`.
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 4; c++) dv.setFloat32(280 + 16 * r + 4 * c, header.affine[r][c], LE);
+  }
+  text(328, 16, header.intent_name ?? "");
+  out.set([0x6e, 0x2b, 0x31, 0x00], 344); // "n+1"
+  return out;
+}
+
 /** Parse a NIfTI File into scaled Float32 voxel data + geometry. */
 export async function parseNifti(file: File): Promise<NiftiVolume> {
   let buf = await file.arrayBuffer();
@@ -129,6 +197,7 @@ export async function parseNifti(file: File): Promise<NiftiVolume> {
   if (!header.littleEndian) {
     throw new Error(`${file.name}: big-endian NIfTI is not supported`);
   }
+  const headerBytes = nifti1HeaderBytes(header, buf, file.name);
   const imgBuf = nifti.readImage(header, buf);
   const view = typedView(imgBuf, header.datatypeCode);
 
@@ -152,7 +221,7 @@ export async function parseNifti(file: File): Promise<NiftiVolume> {
     data,
     dims: [nx, ny, nz, nt],
     nxyz: nx * ny * nz,
-    headerBytes: new Uint8Array(buf.slice(0, 348)),
+    headerBytes,
     littleEndian: header.littleEndian,
     sclSlope: slope,
     sclInter: inter,
@@ -270,7 +339,11 @@ export async function concatEchoesToNifti(
       if (!header.littleEndian) {
         throw new Error(`${f.name}: big-endian NIfTI is not supported`);
       }
-      return { buf, header, img: nifti.readImage(header, buf) };
+      return {
+        headerBytes: nifti1HeaderBytes(header, buf, f.name),
+        header,
+        img: nifti.readImage(header, buf),
+      };
     }),
   );
 
@@ -288,9 +361,9 @@ export async function concatEchoesToNifti(
   const VOX_OFFSET = 352; // header (348) + 4 extension-flag bytes (all zero)
   const out = new ArrayBuffer(VOX_OFFSET + imgLen * nt);
   const bytes = new Uint8Array(out);
-  // Clone the first echo's 348-byte header verbatim (datatype, scl_slope/inter,
+  // Clone the first echo's NIfTI-1 header (datatype, scl_slope/inter,
   // srow/qform/pixdim/xyzt_units all preserved), then patch only the dims.
-  bytes.set(new Uint8Array(parts[0].buf.slice(0, 348)), 0);
+  bytes.set(parts[0].headerBytes, 0);
   const dv = new DataView(out);
   const LE = h0.littleEndian;
   dv.setInt16(40, 4, LE); // dim[0] = ndim

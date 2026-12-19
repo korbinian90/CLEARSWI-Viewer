@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
+import * as nifti from "nifti-reader-js";
 import { concatEchoesToNifti, encodeNifti1, makeNiftiFile, parseNifti } from "./nifti";
-import { makeRawNifti, makeTestNifti, ramp } from "../testing/fixtures";
+import { makeNifti2, makeRawNifti, makeTestNifti, ramp } from "../testing/fixtures";
 
 describe("parseNifti", () => {
   it("reads dims, voxel count and scaled float data", async () => {
@@ -106,6 +107,59 @@ describe("encodeNifti1 / makeNiftiFile", () => {
         "y.nii",
       );
     });
+  });
+});
+
+describe("NIfTI-2 sources", () => {
+  const pixdim: [number, number, number] = [2, 3, 4];
+  const offset: [number, number, number] = [-10, 20, -30];
+  const expectedAffine = [
+    [2, 0, 0, -10],
+    [0, 3, 0, 20],
+    [0, 0, 4, -30],
+    [0, 0, 0, 1],
+  ];
+
+  it("reads voxels and spacing from a NIfTI-2 file", async () => {
+    const vol = await parseNifti(makeNifti2("m.nii", [2, 2, 2, 1], ramp(8), pixdim, offset));
+    expect(vol.dims).toEqual([2, 2, 2, 1]);
+    expect(Array.from(vol.data)).toEqual(Array.from(ramp(8)));
+    expect(vol.pixdimMm).toEqual([2, 3, 4]);
+  });
+
+  it("keeps the NIfTI-2 geometry in a recomputed NIfTI-1 volume", async () => {
+    const src = await parseNifti(makeNifti2("m.nii", [2, 2, 2, 3], ramp(24), pixdim, offset));
+    const ab = encodeNifti1(src, ramp(8, 0.5), [2, 2, 2]);
+    expect(nifti.isNIFTI1(ab)).toBe(true);
+    const h = nifti.readHeader(ab) as nifti.NIFTI1;
+    expect(h.dims.slice(0, 4)).toEqual([3, 2, 2, 2]);
+    expect(h.pixDims.slice(1, 4)).toEqual([2, 3, 4]);
+    expect(h.sform_code).toBe(2);
+    expect(h.qform_code).toBe(1);
+    expect([h.qoffset_x, h.qoffset_y, h.qoffset_z]).toEqual(offset);
+    expect(h.xyzt_units).toBe(10);
+    expect(h.affine).toEqual(expectedAffine);
+    const back = await parseNifti(new File([ab], "r.nii"));
+    expect(Array.from(back.data)).toEqual(Array.from(ramp(8, 0.5)));
+    expect(back.pixdimMm).toEqual([2, 3, 4]);
+  });
+
+  it("keeps the NIfTI-2 geometry when stacking echoes", async () => {
+    const dims: [number, number, number, number] = [2, 2, 2, 1];
+    const echoes = [1, 2].map((e) =>
+      makeNifti2(`e${e}.nii`, dims, ramp(8, e), pixdim, offset),
+    );
+    const vol = await parseNifti(await concatEchoesToNifti(echoes, "s.nii"));
+    expect(vol.dims).toEqual([2, 2, 2, 2]);
+    expect(Array.from(vol.data.subarray(8))).toEqual(Array.from(ramp(8, 2)));
+    expect(vol.pixdimMm).toEqual([2, 3, 4]);
+    const h = nifti.readHeader(vol.headerBytes.slice().buffer) as nifti.NIFTI1;
+    expect(h.affine).toEqual(expectedAffine);
+  });
+
+  it("refuses a NIfTI-2 dimension that a NIfTI-1 header cannot hold", async () => {
+    const wide = makeNifti2("w.nii", [40000, 1, 1, 1], new Float32Array(40000), pixdim);
+    await expect(parseNifti(wide)).rejects.toThrow(/w\.nii.*NIfTI-1/);
   });
 });
 
