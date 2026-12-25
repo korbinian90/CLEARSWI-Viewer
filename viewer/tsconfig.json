@@ -16,5 +16,5 @@
     // is a single index.html opened from file://, where no node API exists.
     "types": ["svelte", "node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte"]
+  "include": ["src/**/*.ts", "src/**/*.svelte", "e2e/**/*.ts", "playwright.config.ts"]
 }

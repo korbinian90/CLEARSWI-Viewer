@@ -39,6 +39,7 @@ cd viewer
 npm test             # unit tests
 npm run check        # Svelte and TypeScript checks
 npm run coverage     # unit tests with coverage
+npm run build && npm run test:e2e    # browser smoke test of the built page, needs Chrome
 ```
 
 ## What it loads
