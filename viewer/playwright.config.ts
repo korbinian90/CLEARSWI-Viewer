@@ -7,6 +7,7 @@ export default defineConfig({
   outputDir: "e2e-results",
   fullyParallel: true,
   // Without a GPU the first frames are drawn in software.
+  timeout: 60_000,
   expect: { timeout: 15_000 },
   forbidOnly: !!process.env.CI,
   reporter: "list",

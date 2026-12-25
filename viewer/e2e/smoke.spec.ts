@@ -46,7 +46,8 @@ async function valueAt(page: Page, [vx, vy]: readonly [number, number]) {
   const x = 0.5 + ((DIMS[0] / 2 - vx - 0.5) * voxelSize) / box.width;
   const y = 0.5 + ((DIMS[1] / 2 - vy - 0.5) * voxelSize) / box.height;
   await clickAt(page, x, y);
-  await expect(stat(page, "voxel")).toHaveText(new RegExp(`^${vx}, ${vy},`));
+  // Short, so that the caller can click again when the layout was still changing.
+  await expect(stat(page, "voxel")).toHaveText(new RegExp(`^${vx}, ${vy},`), { timeout: 1_000 });
   return Number(await stat(page, "value").textContent());
 }
 
@@ -133,13 +134,13 @@ test("recomputes the SWI with dark veins", async ({ page }, info) => {
   await toolbarSelect(page, "View").selectOption("axial");
 
   // Until the recomputed volume is on screen a click still reads the loaded one,
-  // whose veins are only 40 % darker.
+  // which has no veins.
   await expect(async () => {
     const vein = await valueAt(page, VEIN.inside);
     const tissue = await valueAt(page, VEIN.beside);
     expect(tissue).toBeGreaterThan(0);
-    expect(vein).toBeLessThan(0.5 * tissue);
-  }).toPass({ timeout: 15_000 });
+    expect(vein).toBeLessThan(0.1 * tissue);
+  }).toPass({ timeout: 30_000 });
 
   // The exported phase scale fits the tanh types only.
   const types = page.getByLabel("Scaling type").locator("option:disabled");

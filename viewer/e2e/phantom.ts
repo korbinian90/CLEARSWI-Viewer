@@ -57,8 +57,9 @@ const r2star: VoxelFn = (x, y) => {
   const side = x < NX / 2 ? R2STAR.left : R2STAR.right;
   return y < NY / 2 ? side.posterior : side.anterior;
 };
+/** Without veins: a dark vein in the recomputed SWI can only come from the phase. */
 const magnitude: VoxelFn = (x, y, z, t) =>
-  inHead(x, y, z, t) * 1000 * Math.exp(-0.2 * (t + 1)) * (inVein(x, y) ? 0.6 : 1);
+  inHead(x, y, z, t) * 1000 * Math.exp(-0.2 * (t + 1));
 const phase: VoxelFn = (x, y, z, t) =>
   inHead(x, y, z, t) * (inVein(x, y) ? 1 : 0.1 * Math.sin(x + y + z));
 

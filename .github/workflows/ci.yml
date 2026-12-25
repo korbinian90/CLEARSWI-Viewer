@@ -47,6 +47,15 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The product IS this one file: publishing it per run means any commit can
+      # be opened in a browser without a local toolchain.
+      - name: Upload the single-file viewer
+        uses: actions/upload-artifact@v7
+        with:
+          name: clearswi-viewer-${{ github.sha }}
+          path: viewer/dist/index.html
+          if-no-files-found: error
+
       # Opens the built page in the runner's Chrome.
       - name: Browser smoke test
         run: npm run test:e2e
@@ -58,15 +67,6 @@ jobs:
           name: e2e-results
           path: viewer/e2e-results
           if-no-files-found: ignore
-
-      # The product IS this one file: publishing it per run means any commit can
-      # be opened in a browser without a local toolchain.
-      - name: Upload the single-file viewer
-        uses: actions/upload-artifact@v7
-        with:
-          name: clearswi-viewer-${{ github.sha }}
-          path: viewer/dist/index.html
-          if-no-files-found: error
 
   dependabot-metadata:
     if: >-
