@@ -63,7 +63,9 @@
     radiological?: boolean;
     /** Changes when a new folder is loaded; drops the remembered windows. */
     dataset?: number;
-    onColormaps?: (names: string[]) => void;
+    /** All colormap names, and the ones that are label tables: NiiVue draws no
+     *  continuous colorbar for those. */
+    onColormaps?: (names: string[], labelNames: string[]) => void;
     onLocation?: (loc: PickedLocation) => void;
     /** Reports the displayed window (cal_min/cal_max) after each load or
      *  re-window, so the caller can caption the colorbar with real numbers. */
@@ -262,11 +264,7 @@
       nv!.addEventListener("locationChange", onLocationChange);
       nv!.addEventListener("volumeUpdated", onVolumeUpdated);
       ready = true;
-      try {
-        onColormaps?.(nv!.colormaps);
-      } catch {
-        /* older NiiVue without the colormaps getter — parent keeps its default */
-      }
+      onColormaps?.(nv!.colormaps, nv!.colormapNames("label"));
     });
 
     return () => {
