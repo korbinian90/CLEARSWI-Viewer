@@ -17,7 +17,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@niivue/niivue": "1.0.0-rc.295",
+    "@niivue/niivue": "1.0.0-rc.335",
     "nifti-reader-js": "^0.8.1",
     "svelte": "^5.56.8"
   },
