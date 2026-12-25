@@ -56,6 +56,18 @@ jobs:
           path: viewer/dist/index.html
           if-no-files-found: error
 
+      # Opens the built page in the runner's Chrome.
+      - name: Browser smoke test
+        run: npm run test:e2e
+
+      - name: Upload the smoke test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results
+          path: viewer/e2e-results
+          if-no-files-found: ignore
+
   dependabot-metadata:
     if: >-
       github.event_name == 'pull_request' &&
