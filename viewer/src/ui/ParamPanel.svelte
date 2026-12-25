@@ -2,7 +2,7 @@
   // Right-panel live tuning of the CLEAR-SWI recomputation. Active only when a
   // multi-echo combined magnitude AND a phase volume are loaded. Mutating any
   // control updates the bound `params`; App re-runs the pipeline reactively.
-  import { RELAXATION_WIP } from "../processing/swi";
+  import { isTanhType, RELAXATION_WIP } from "../processing/swi";
   import type {
     ProductionStatus,
     RelaxationMode,
@@ -24,6 +24,7 @@
     canSave = false,
     onSave,
     params = $bindable(),
+    scalingTypeReset = $bindable(false),
     showMip = $bindable(false),
     showMask = $bindable(false),
   }: {
@@ -49,6 +50,9 @@
     production?: ProductionStatus | null;
     /** True for scanner (ICE) outputs: the strength is also shown in ICE units. */
     iceUnits?: boolean;
+    /** True when loading a folder replaced an unavailable scaling type, until
+     *  the user picks one. */
+    scalingTypeReset?: boolean;
     /** True once a recomputed result exists and can be downloaded. */
     canSave?: boolean;
     /** Download the current recomputed volume (SWI or mIP) as NIfTI. */
@@ -456,12 +460,25 @@
 
       <label class="ctl">
         Scaling type
-        <select bind:value={params.phaseType}>
+        <select
+          bind:value={params.phaseType}
+          onchange={() => (scalingTypeReset = false)}
+        >
           {#each PHASE_TYPES as o}
-            <option value={o.value}>{o.label}</option>
+            <option value={o.value} disabled={exactScale && !isTanhType(o.value)}>
+              {o.label}
+            </option>
           {/each}
         </select>
       </label>
+      {#if exactScale}
+        <p class="subhint">
+          {#if scalingTypeReset}The selected scaling type is not available here,
+            so tanh is used.{/if}
+          positive, negative and triangular are not available with the exported
+          phase scale.
+        </p>
+      {/if}
 
       <label class="ctl checkbox">
         <input type="checkbox" bind:checked={showMask} />

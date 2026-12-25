@@ -17,6 +17,8 @@ All notable changes to this project are documented in this file. The format foll
   as soon as the output is loaded, instead of only after the window was changed by dragging.
 - Live recomputation from NIfTI-2 inputs keeps their voxel size and orientation; the recomputed
   volumes used to come out with zero spacing and a zero affine.
+- The scaling types positive, negative and triangular are disabled, with a note, when the phase
+  scale comes from the exported data; they used to show the tanh result there without saying so.
 
 ## [0.8.0] - 2026-12-07
 

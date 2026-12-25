@@ -19,6 +19,7 @@ import {
   smoothInPlane,
   DEFAULT_SLIDER_ICE_STRENGTH,
   iceStrengthOf,
+  isTanhType,
   NEUTRAL_LEVEL,
   scaleAtStrength,
   productionPhaseMask,
@@ -28,6 +29,7 @@ import {
   scaleFromStrength,
   strengthFromScale,
   swiMagnitude,
+  SwiPipeline,
   tanhPhaseMask,
   weightedMedianScale,
   WEIGHTED_MEDIAN_CALIB,
@@ -385,6 +387,24 @@ describe("productionPhaseMask", () => {
     const want = tanhPhaseMask(field.map((v) => -v), 2);
     for (let i = 0; i < 4; i++) expect(got[i]).toBeCloseTo(want[i], 6);
     expect(got[4]).toBe(1);
+  });
+
+  it("accepts only the scaling types it can build", () => {
+    for (const t of ["tanh", "negativetanh", "symmetrictanh"] as const) {
+      expect(isTanhType(t)).toBe(true);
+    }
+    for (const t of ["positive", "negative", "triangular"] as const) {
+      expect(isTanhType(t)).toBe(false);
+    }
+    const v = {
+      data: new Float32Array(6).fill(1),
+      dims: [6, 1, 1, 1] as [number, number, number, number],
+      nxyz: 6,
+    };
+    const pipeline = new SwiPipeline(v, v, null, vol);
+    expect(() =>
+      pipeline.computePhaseMask({ ...DEFAULT_SWI_PARAMS, phaseType: "triangular" }),
+    ).toThrow(/not available with the exported/);
   });
 
   it("applies the exported weight when the relaxation is on", () => {
