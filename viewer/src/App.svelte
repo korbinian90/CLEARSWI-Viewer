@@ -58,6 +58,7 @@
   // ---- display state -------------------------------------------------------
   let selectedKey = $state<string | null>(null);
   let availableColormaps = $state<string[]>([]);
+  let labelColormaps = $state<string[]>([]);
   let colormapOverride = $state(""); // "" = use the output's default
   let smooth = $state(false);
   let radiological = $state(true);
@@ -606,9 +607,11 @@
   });
 
   // Colorbar caption. The range comes back from NiiVue (what the gradient
-  // actually spans), the unit from the catalogue.
+  // actually spans), the unit from the catalogue. A label colormap has no
+  // continuous colorbar to caption.
   const colorbarCaption = $derived.by(() => {
     if (!activeIsQuantitative || !activeRange) return null;
+    if (labelColormaps.includes(effectiveColormap)) return null;
     const [lo, hi] = activeRange;
     const u = activeUnits?.unit;
     const span = `${formatVoxelValue(lo)} … ${formatVoxelValue(hi)}`;
@@ -779,7 +782,10 @@
           dataset={datasetId}
           autoscale={viewRecomputed && recomputed !== null}
           showColorbar={activeIsQuantitative}
-          onColormaps={(names) => (availableColormaps = [...names].sort())}
+          onColormaps={(names, labelNames) => {
+            availableColormaps = [...names].sort();
+            labelColormaps = labelNames;
+          }}
           onLocation={(loc) => (location = loc)}
           onRange={(lo, hi) => (activeRange = [lo, hi])}
         />
