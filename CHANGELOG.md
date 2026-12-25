@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - The colorbar caption of a quantitative output (R2*, T2*, B0, ...) now shows the displayed range
   as soon as the output is loaded, instead of only after the window was changed by dragging.
+- The colorbar caption is hidden while a label colormap (Random, Freesurfer, ...) is selected, since
+  NiiVue draws no continuous colorbar for those.
 - Live recomputation from NIfTI-2 inputs keeps their voxel size and orientation; the recomputed
   volumes used to come out with zero spacing and a zero affine.
 - The scaling types positive, negative and triangular are disabled, with a note, when the phase
