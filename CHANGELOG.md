@@ -8,8 +8,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
-- NiiVue updated from 1.0.0-rc.11 to 1.0.0-rc.295, still pinned to an exact version and still on
+- NiiVue updated from 1.0.0-rc.11 to 1.0.0-rc.335, still pinned to an exact version and still on
   the WebGL2 backend.
+- Files dropped on the image itself are no longer loaded; they showed under the name and units of the
+  selected output. Folders are loaded with the folder picker as before.
+- NiiVue's own keyboard shortcuts over the image (H/J/K/L, A, C, Ctrl+U/D) are off, its new default.
 
 ### Fixed
 

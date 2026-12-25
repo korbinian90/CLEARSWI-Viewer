@@ -15,8 +15,8 @@ Production dependencies of this application (from `viewer/package-lock.json`). T
 | @jridgewell/resolve-uri | 3.1.3 | MIT |
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT |
 | @jridgewell/trace-mapping | 0.3.31 | MIT |
-| @niivue/niivue | 1.0.0-rc.295 | BSD-2-Clause |
-| @niivue/uikit | 1.0.0-rc.258 | BSD-2-Clause |
+| @niivue/niivue | 1.0.0-rc.335 | BSD-2-Clause |
+| @niivue/uikit | 1.0.0-rc.264 | BSD-2-Clause |
 | @sveltejs/acorn-typescript | 1.0.13 | MIT |
 | @types/estree | 1.0.11 | MIT |
 | @webgpu/types | 0.1.74 | BSD-3-Clause |
@@ -460,7 +460,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### @niivue/niivue 1.0.0-rc.295 (BSD-2-Clause)
+### @niivue/niivue 1.0.0-rc.335 (BSD-2-Clause)
 
 Source: https://github.com/niivue/niivue
 
@@ -539,7 +539,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### @niivue/uikit 1.0.0-rc.258 (BSD-2-Clause)
+### @niivue/uikit 1.0.0-rc.264 (BSD-2-Clause)
 
 Source: https://github.com/niivue/niivue
 

@@ -75,6 +75,7 @@
   let ready = $state(false);
   let loadedVolume: File | null = null;
   let loadedName = "";
+  let loadSeq = 0;
   // Bumped to force a reload of the same File (window reset on a loaded output).
   let reloadTick = $state(0);
 
@@ -86,8 +87,8 @@
   // it triggers is not mistaken for a user drag.
   let applyingWindow: [number, number] | null = null;
 
-  // 2D zoom and pan, NiiVue's pan2Dxyzmm [x, y, z, zoom]. Kept here and
-  // re-applied after every load so a recompute does not reset it.
+  // 2D zoom and pan, NiiVue's pan2Dxyzmm [x, y, z, zoom]. NiiVue keeps it across
+  // loads, so a recompute does not reset it.
   let pan2D: [number, number, number, number] = [0, 0, 0, 1];
   let crosshairMm: [number, number, number] | null = null;
   let zoomLevel = $state(1);
@@ -223,6 +224,10 @@
       // Letterbox a single 2D view to its mm aspect ratio, as zoomBy() assumes,
       // instead of stretching the tile (and its scroll area) over the canvas.
       isSingleViewFillCanvas: false,
+      // Files come in through the folder picker. A file dropped or a scene pasted
+      // on the canvas would show under the name and units of the selected output,
+      // and a pasted scene may link volumes on the network.
+      isDragDropEnabled: false,
     });
 
     const onLocationChange = (event: CustomEvent<NiiVueLocation>) => {
@@ -292,20 +297,19 @@
     }
     const reloaded = volume;
     const name = volumeName;
+    const seq = ++loadSeq;
     nv
       // NaN bounds ask for the image's own window rather than a CT preset's.
       .loadVolumes([{ url: volume, name, colormap, calMin: NaN, calMax: NaN }])
       .then(() => {
+        // NiiVue drops a load that a newer one overtook.
+        if (seq !== loadSeq) return;
         loadedVolume = reloaded;
         loadedName = name;
         const kept = userWindows.get(name);
         if (kept) applyWindow(kept[0], kept[1]);
         else if (autoscale) autoscaleWindow();
         else reportRange();
-        // Re-assert view, orientation and zoom in case loadVolumes reset them.
-        nv!.isRadiological = radiological;
-        applyView(view);
-        applyPan();
       })
       .catch((err: unknown) => console.error("loadVolumes failed:", err));
   });
@@ -317,11 +321,7 @@
   $effect(() => {
     const want = showColorbar;
     if (!nv || !ready) return;
-    try {
-      nv.isColorbarVisible = want;
-    } catch {
-      /* older NiiVue without the colorbar toggle — no caption, no harm */
-    }
+    nv.isColorbarVisible = want;
   });
 
   // Apply the colormap in place when it changes (no reload).
@@ -337,7 +337,6 @@
     const r = radiological;
     if (!nv || !ready) return;
     nv.isRadiological = r;
-    nv.drawScene?.();
   });
 
   $effect(() => {
@@ -351,7 +350,6 @@
   $effect(() => {
     if (!nv || !ready) return;
     nv.volumeIsNearestInterpolation = !smooth;
-    nv.drawScene?.();
   });
 
   // Apply the view. "multi" is multiplanar with the axial pane enlarged as the
@@ -360,21 +358,14 @@
   // 0 off multi or NiiVue keeps enlarging a pane in the single-plane views.
   function applyView(v: ViewMode) {
     if (!nv) return;
-    const n = nv as unknown as {
-      sliceType: number;
-      heroSliceType: number;
-      heroFraction: number;
-      drawScene?: () => void;
-    };
     if (v === "multi") {
-      n.heroSliceType = SLICE_AXIAL;
-      n.heroFraction = 0.6;
-      n.sliceType = 3; // MULTIPLANAR
+      nv.heroSliceType = SLICE_AXIAL;
+      nv.heroFraction = 0.6;
+      nv.sliceType = 3; // MULTIPLANAR
     } else {
-      n.heroFraction = 0;
-      n.sliceType = VIEW_SLICE[v];
+      nv.heroFraction = 0;
+      nv.sliceType = VIEW_SLICE[v];
     }
-    n.drawScene?.();
   }
 
   $effect(() => {
