@@ -1,5 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
-import { DIMS, R2STAR, VEIN, writePhantom } from "./phantom";
+import {
+  DIMS,
+  R2STAR,
+  T2STAR_MS,
+  VEIN,
+  writeDicomExport,
+  writeCorruptPhantom,
+  writePhantom,
+} from "./phantom";
 
 const PAGE = new URL("../dist/index.html", import.meta.url).href;
 const FULL_RANGE = "20.000 … 80.000 1/s";
@@ -145,4 +153,68 @@ test("recomputes the SWI with dark veins", async ({ page }, info) => {
   // The exported phase scale fits the tanh types only.
   const types = page.getByLabel("Scaling type").locator("option:disabled");
   await expect(types).toHaveText(["positive", "negative", "triangular"]);
+});
+
+test("the status bar follows the volume on screen", async ({ page }, info) => {
+  await openPhantom(page, info.outputDir);
+  await showR2star(page);
+  await clickAt(page, 0.4, 0.3);
+  const reading = page.locator(".stat", { hasText: "value" });
+  await expect(reading).toHaveText(/80\.000\s*1\/s/);
+
+  // The crosshair stays, so its value is read anew from the other map.
+  await page.getByRole("button", { name: "T2* map" }).click();
+  await expect(reading).toHaveText(new RegExp(`${T2STAR_MS.toFixed(3)}\\s*ms`));
+});
+
+test("switching back during a load keeps the first volume", async ({ page }, info) => {
+  await openPhantom(page, info.outputDir);
+  await showR2star(page);
+  await clickAt(page, 0.4, 0.3);
+  await expect(stat(page, "value")).toHaveText("80.000");
+
+  const t2star = await page.getByRole("button", { name: "T2* map" }).elementHandle();
+  const r2star = await page.getByRole("button", { name: "R2* map" }).elementHandle();
+  await page.evaluate(
+    async ([other, first]) => {
+      (other as HTMLElement).click();
+      await new Promise<void>((done) => queueMicrotask(() => queueMicrotask(done)));
+      (first as HTMLElement).click();
+    },
+    [t2star, r2star],
+  );
+  await expect(shownName(page)).toHaveText("gre_R2star");
+  await expect(caption(page)).toHaveText(FULL_RANGE);
+  await page.waitForTimeout(500);
+  await clickAt(page, 0.6, 0.7);
+  await expect(stat(page, "value")).toHaveText(R2STAR.left.posterior.toFixed(3));
+});
+
+test("recomputes after leaving a folder that is still converting", async ({ page }, info) => {
+  await page.goto(PAGE);
+  const picker = page.locator("input[type=file]");
+  await picker.setInputFiles(writeDicomExport(info.outputDir, 200));
+  await expect(page.locator(".view-toolbar .converting")).toBeVisible();
+  await picker.setInputFiles(writePhantom(info.outputDir));
+  await expect(page.locator(".view-toolbar .converting")).toHaveCount(0);
+  await page.getByRole("button", { name: /Recompute SWI/ }).click();
+  await expect(shownName(page)).toHaveText("recomputed CLEAR-SWI");
+});
+
+test("a volume that cannot be read leaves no other image on screen", async ({ page }, info) => {
+  await page.goto(PAGE);
+  await page.locator("input[type=file]").setInputFiles(writeCorruptPhantom(info.outputDir));
+  await toolbarSelect(page, "View").selectOption("axial");
+  await expect.poll(() => colourAt(page, 0.45, 0.2)).not.toEqual([15, 15, 15]);
+  await page.getByText("Quantitative").click();
+  await page.getByRole("button", { name: "R2* map" }).click();
+  await expect(page.locator(".overlay-msg")).toHaveText("this volume could not be loaded");
+  // The SWI shown before is gone: background where the head was.
+  await expect.poll(() => colourAt(page, 0.45, 0.2)).toEqual([15, 15, 15]);
+  await page.getByRole("button", { name: "T2* map" }).click();
+  await expect(page.locator(".overlay-msg")).toHaveCount(0);
+  await expect(async () => {
+    await clickAt(page, 0.4, 0.3);
+    await expect(stat(page, "value")).toHaveText(T2STAR_MS.toFixed(3), { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
 });

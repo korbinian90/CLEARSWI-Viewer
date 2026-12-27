@@ -328,6 +328,7 @@
     teardownWorker();
     preparing = false;
     computing = false;
+    converting = null; // of the previous folder, whose conversion stops
     recomputed = null;
     openPanel = "load";
     location = null;
@@ -367,6 +368,7 @@
                 dicomFiles.length === 1 ? "" : "s"
               } to NIfTI…`;
         const converted = await convertDicomFolder(head.files);
+        if (token !== preloadToken) return; // a new folder was picked
         if (converted.files.length === 0 && niftiFiles.length === 0 && rest.length === 0) {
           throw new Error(
             "dcm2niix produced no NIfTI output from the DICOM files.",
@@ -387,6 +389,7 @@
       // decisive marker is `settings_swi.txt`, which the NIfTI filter above drops.
       // A 4D `combined_mag` is a per-echo input, never CLEAR-SWI.jl's 3D one.
       const echoCounts = await readEchoCounts(niftiFiles);
+      if (token !== preloadToken) return;
       const classified = classify(niftiFiles, dicomMeta, files, echoCounts);
       if (classified.length === 0) {
         throw new Error(
@@ -414,9 +417,9 @@
       // Bring up the remaining DICOM series behind the first paint.
       void convertRemainingSeries(token, files);
     } catch (e: unknown) {
-      error = e instanceof Error ? e.message : String(e);
+      if (token === preloadToken) error = e instanceof Error ? e.message : String(e);
     } finally {
-      loading = false;
+      if (token === preloadToken) loading = false;
     }
   }
 
@@ -437,6 +440,7 @@
    * instant; the only wait is for one that has not been reached yet.
    */
   async function convertRemainingSeries(token: number, rawFiles: File[]) {
+    if (token !== preloadToken) return;
     const queue = pendingSeries;
     pendingSeries = [];
     if (queue.length === 0) return;
@@ -466,6 +470,7 @@
         } catch (e: unknown) {
           // A series that will not convert must not take the rest down with it.
           console.error(`series "${s.stem}" failed to convert:`, e);
+          if (token !== preloadToken) return;
         }
         converting = { done: converting.done + 1, total: converting.total };
       }
@@ -593,6 +598,7 @@
     const sel = resolveSelected(selectedKey);
     if (!sel) {
       activeFile = null;
+      activeName = "";
       activeUnits = null;
       activeIsQuantitative = false;
       return;

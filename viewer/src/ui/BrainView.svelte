@@ -6,7 +6,7 @@
   //
   // WebGL2 backend chosen explicitly for compatibility with browsers where
   // WebGPU is not available.
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import NiiVueGPU from "@niivue/niivue/webgl2";
   import type { NiiVueLocation, VolumeUpdatedDetail } from "@niivue/niivue/webgl2";
 
@@ -75,8 +75,11 @@
   let canvas: HTMLCanvasElement;
   let nv: InstanceType<typeof NiiVueGPU> | null = null;
   let ready = $state(false);
+  /** The File on screen, null from the start of a load until it is done. */
   let loadedVolume: File | null = null;
+  /** Name of the volume on screen, also while the next one loads. */
   let loadedName = "";
+  let loadFailed = $state(false);
   let loadSeq = 0;
   // Bumped to force a reload of the same File (window reset on a loaded output).
   let reloadTick = $state(0);
@@ -93,6 +96,8 @@
   // loads, so a recompute does not reset it.
   let pan2D: [number, number, number, number] = [0, 0, 0, 1];
   let crosshairMm: [number, number, number] | null = null;
+  /** The location last reported for this folder, null before the first click. */
+  let reported: PickedLocation | null = null;
   let zoomLevel = $state(1);
 
   // Re-window the displayed volume to a robust 2nd–98th-percentile intensity
@@ -136,7 +141,9 @@
     const done = nv.setVolume(0, { calMin: lo, calMax: hi });
     applyingWindow = null;
     done
-      .then(() => onRange?.(lo, hi))
+      .then(() => {
+        if (loadedVolume) onRange?.(lo, hi);
+      })
       .catch((err: unknown) => console.error("setVolume(window) failed:", err));
   }
 
@@ -156,6 +163,7 @@
 
   /** Drop the user's window for the shown volume and restore the automatic one. */
   function resetWindow() {
+    if (!loadedVolume) return; // the volume on screen is about to be replaced
     userWindows.delete(loadedName);
     if (autoscale) autoscaleWindow();
     else {
@@ -236,11 +244,13 @@
       const d = event.detail;
       if (!d?.mm || !d?.vox) return;
       crosshairMm = [d.mm[0], d.mm[1], d.mm[2]];
-      onLocation?.({
+      reported = {
         voxel: [d.vox[0], d.vox[1], d.vox[2]],
         mm: [d.mm[0], d.mm[1], d.mm[2]],
-        value: d.values?.[0]?.value ?? null,
-      });
+        // During a load the caller already shows the next volume's name and unit.
+        value: loadedVolume ? (d.values?.[0]?.value ?? null) : null,
+      };
+      onLocation?.(reported);
     };
 
     // A contrast / windowing drag (right mouse button) on volume 0.
@@ -251,7 +261,7 @@
       const hi = Number(d.changes?.calMax);
       if (!(Number.isFinite(lo) && Number.isFinite(hi) && hi > lo)) return;
       userWindows.set(loadedName, [lo, hi]);
-      onRange?.(lo, hi);
+      if (loadedVolume) onRange?.(lo, hi);
     };
 
     // Ctrl + wheel zooms; the plain wheel keeps stepping through slices.
@@ -279,6 +289,15 @@
     };
   });
 
+  function clearVolumes() {
+    loadedVolume = null;
+    loadedName = "";
+    if (!nv || nv.volumes.length === 0) return;
+    nv.removeAllVolumes().catch((err: unknown) =>
+      console.error("removeAllVolumes failed:", err),
+    );
+  }
+
   // (Re)load the base volume when a different File is passed. We key on the
   // File reference, NOT volumeName: recomputed volumes reuse the same display
   // name, so keying on the name would skip the reload and the view would never
@@ -288,10 +307,20 @@
   $effect(() => {
     void reloadTick;
     if (!nv || !ready) return;
-    if (volume === loadedVolume) return;
     if (!volume) {
-      loadedVolume = null;
+      loadSeq++;
+      loadFailed = false;
+      clearVolumes();
       return;
+    }
+    if (volume === loadedVolume) return;
+    // Selecting the volume on screen again while another one loads must reload it,
+    // or the other one would replace it.
+    loadedVolume = null;
+    loadFailed = false;
+    if (reported) {
+      reported = { ...reported, value: null };
+      untrack(() => onLocation?.(reported!));
     }
     const reloaded = volume;
     const name = volumeName;
@@ -300,16 +329,27 @@
       // NaN bounds ask for the image's own window rather than a CT preset's.
       .loadVolumes([{ url: volume, name, colormap, calMin: NaN, calMax: NaN }])
       .then(() => {
-        // NiiVue drops a load that a newer one overtook.
-        if (seq !== loadSeq) return;
+        // NiiVue drops a load that a newer one overtook, but not one whose
+        // folder was closed.
+        if (seq !== loadSeq) {
+          if (!volume) clearVolumes();
+          return;
+        }
         loadedVolume = reloaded;
         loadedName = name;
         const kept = userWindows.get(name);
         if (kept) applyWindow(kept[0], kept[1]);
         else if (autoscale) autoscaleWindow();
         else reportRange();
+        // NiiVue reports the crosshair when it moves, not when the volume changes.
+        if (reported) nv?.createOnLocationChange();
       })
-      .catch((err: unknown) => console.error("loadVolumes failed:", err));
+      .catch((err: unknown) => {
+        console.error("loadVolumes failed:", err);
+        if (seq !== loadSeq) return;
+        clearVolumes();
+        loadFailed = true;
+      });
   });
 
   // NiiVue draws the colorbar itself, so the gradient always matches the active
@@ -342,6 +382,7 @@
     userWindows.clear();
     // a drag on the previous folder's image must not be stored for the new one
     loadedName = "";
+    reported = null;
   });
 
   // Toggle trilinear (smooth) / nearest interpolation.
@@ -390,6 +431,8 @@
   {/if}
   {#if !volume}
     <div class="overlay-msg">no volume selected</div>
+  {:else if loadFailed}
+    <div class="overlay-msg">this volume could not be loaded</div>
   {/if}
 </div>
 

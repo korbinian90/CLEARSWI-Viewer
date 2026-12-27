@@ -20,6 +20,13 @@ All notable changes to this project are documented in this file. The format foll
   as soon as the output is loaded, instead of only after the window was changed by dragging.
 - The colorbar caption is hidden while a label colormap (Random, Freesurfer, ...) is selected, since
   NiiVue draws no continuous colorbar for those.
+- The value in the status bar is read again after switching outputs or recomputing; it used to keep
+  the previous output's value next to the new unit until the crosshair moved.
+- Switching to another output and back before it has loaded no longer shows the other output under
+  the first one's name.
+- Recomputing works after leaving a DICOM folder that is still converting; it used to wait forever.
+- Picking a new folder clears the image, and an output that cannot be read shows a message instead of
+  the previous image.
 - Live recomputation from NIfTI-2 inputs keeps their voxel size and orientation; the recomputed
   volumes used to come out with zero spacing and a zero affine.
 - The scaling types positive, negative and triangular are disabled, with a note, when the phase
