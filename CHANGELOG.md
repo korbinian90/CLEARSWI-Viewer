@@ -24,6 +24,13 @@ All notable changes to this project are documented in this file. The format foll
   volumes used to come out with zero spacing and a zero affine.
 - The scaling types positive, negative and triangular are disabled, with a note, when the phase
   scale comes from the exported data; they used to show the tanh result there without saying so.
+- Recomputing from a raw combined phase no longer takes a phase scale from its header, from the
+  exported phase mask or from the voxel quality. The scale is estimated instead, as for other folders
+  without a filtered phase, so the recomputed SWI changes there and all scaling types are available.
+- The phase scale is no longer recovered from a CLEARSWI.jl phase mask written with a scaling type
+  other than tanh, which gave a wrong scale. The recomputed SWI changes for such folders.
+- The strength and scaling type are also read from `settings_clearswi.txt`, which the CLEARSWI.jl
+  command line wrote before 1.8.
 
 ## [0.8.0] - 2026-12-07
 

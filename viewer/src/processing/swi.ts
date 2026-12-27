@@ -630,9 +630,9 @@ const FIELD_EXPORT_HALF_LEVELS = 2048;
  *   RescaleIntercept = -3m       ->    slope * 2048 == -intercept   (free check)
  *
  * Returns null when the header carries no usable slope, or when the intercept
- * contradicts it (that means the series is not the filtered-phase export, or a
- * converter rewrote the scaling, and a silently wrong `m` would rescale the
- * whole tanh). The identity scaling (slope 1, intercept 0) is "no scaling", as
+ * contradicts it (that means a converter rewrote the scaling, and a silently
+ * wrong `m` would rescale the whole tanh). Raw Siemens phase passes the check
+ * too, so call this for the filtered phase only. The identity scaling (slope 1, intercept 0) is "no scaling", as
  * CLEARSWI.jl writes its float `filtered_phase`, and carries no `m` either.
  */
 export function scaleFromRescale(
@@ -786,6 +786,8 @@ export function weightedMedianScale(
  * when they are.
  *
  * Restrictions, all necessary:
+ *  - the mask must be a tanh one: the other scaling types also give a value here,
+ *    but a wrong one;
  *  - `y` near 0 or 1 sends `atanh` to infinity, so only the mid-range counts;
  *  - `F/m` near 0 makes the ratio ill-conditioned, so a minimum is imposed;
  *  - where the soft relaxation has moved the mask, the inversion is measuring

@@ -947,32 +947,36 @@ export function relaxationFromImageType(tokens?: string[]): number | null {
 }
 
 /**
- * Read the phase scaling strength out of a CLEAR-SWI.jl `settings_swi.txt`.
+ * Read the phase scaling strength and type out of a CLEAR-SWI.jl
+ * `settings_swi.txt`, or out of the command line's `settings_clearswi.txt` with
+ * dashed keys, which is all it wrote before 1.8. Null for what is not recorded.
  *
  * The strength is the one input to the phase mask that is not carried by the
  * voxels, and defaulting it rescales the tanh (a protocol's strength can be far
- * from ICE's own default of 40, which changes the contrast severalfold). On the
- * Julia side `saveconfiguration` writes it out, so it can simply be read.
+ * from ICE's own default of 40, which changes the contrast severalfold).
  *
  * Two layouts are in the wild - `saveconfiguration`'s `key: value` and the
  * parity harness's annotated `key = 1.5   (ICE scaling strength = 15)` - so both separators
- * are accepted and the first number after them is taken. The value returned is
+ * are accepted and the first number after them is taken. The strength returned is
  * in JULIA units (ICE's over ten); the annotation, when present, is ignored
  * rather than trusted, since only the leading number is the setting itself.
  */
-export async function readJuliaStrength(files: File[]): Promise<number | null> {
-  const f = files.find((x) => normalize(x.name) === "settings_swi.txt");
-  if (!f) return null;
-  let text: string;
-  try {
-    text = await f.text();
-  } catch {
-    return null;
-  }
-  const m = /phase_scaling_strength\s*[:=]\s*(-?\d+(?:\.\d+)?)/i.exec(text);
-  if (!m) return null;
-  const v = Number(m[1]);
-  return Number.isFinite(v) && v > 0 ? v : null;
+export async function readJuliaSettings(
+  files: File[],
+): Promise<{ strength: number | null; scalingType: string | null }> {
+  const named = (name: string) => files.find((x) => normalize(x.name) === name);
+  const f = named("settings_swi.txt") ?? named("settings_clearswi.txt");
+  const text = (await f?.text().catch(() => "")) ?? "";
+  const strength = Number(
+    /phase[-_]scaling[-_]strength\s*[:=]\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)/i.exec(
+      text,
+    )?.[1],
+  );
+  const type = /phase[-_]scaling[-_]type\s*[:=]\s*:?(\w+)/i.exec(text)?.[1];
+  return {
+    strength: Number.isFinite(strength) && strength > 0 ? strength : null,
+    scalingType: type?.toLowerCase() ?? null,
+  };
 }
 
 /**

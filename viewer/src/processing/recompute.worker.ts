@@ -4,10 +4,7 @@
 // no external fetch).
 //
 // Protocol (main -> worker):
-//   { type: "init", magFile, phaseFile, echoCombinedFile?, correctedMagFile?,
-//                   voxelQualityFile?, estimatorMaskFile?, displayMaskFile?,
-//                   relaxWeightFile?, shippedMaskFile?, declaredStrength?, convention? }
-//                                              parse the inputs, build pipeline
+//   { type: "init", ...PipelineFiles }         parse the inputs, build pipeline
 //   { type: "compute", reqId, params, showMip } recompute + encode the displayed volume
 //   { type: "computeMask", reqId, params }      recompute + encode the phase mask alone
 // (worker -> main):
