@@ -68,6 +68,10 @@
   /** True when the recon's own tanh scale was recoverable, so the mask is the
    *  recon's rather than an estimate from the magnitude. */
   const exactScale = $derived(!!production && production.scaleSource !== "none");
+  const estimatedScale = $derived(!exactScale && isTanhType(params.phaseType));
+  const otherSourceType = $derived(
+    sourceScalingType !== null && sourceScalingType !== params.phaseType,
+  );
 
   /** The soft relaxation needs an exported weight of some kind; without one the
    *  control is hidden rather than shown doing nothing. */
@@ -488,20 +492,13 @@
         view the phase mask itself
       </label>
 
-      {#if sourceScalingType && sourceScalingType !== params.phaseType}
+      {#if estimatedScale || otherSourceType}
         <p class="subhint">
-          The recon used the scaling type {sourceScalingType}, so the mask shown here
-          differs from the shipped one.
-        </p>
-      {/if}
-
-      {#if !exactScale && (sourceScalingType ?? "tanh") === "tanh"}
-        <p class="subhint">
-          The tanh scale is estimated from the magnitude here, not read from the
-          recon. Export the voxelquality and the estimator mask
-          alongside the filtered phase to reproduce the shipped
-          mask exactly, and the relaxation weight for the
-          relaxation.
+          {#if otherSourceType}The recon used the scaling type {sourceScalingType}, so
+            its mask differs from the one shown here.{/if}
+          {#if estimatedScale}The tanh scale is estimated here, not read from the recon.
+            Export the filtered phase with the voxelquality and the estimator mask for the
+            recon's own scale, and the relaxation weight for the relaxation.{/if}
         </p>
       {/if}
     </fieldset>

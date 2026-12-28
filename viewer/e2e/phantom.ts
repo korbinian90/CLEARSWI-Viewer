@@ -63,8 +63,9 @@ const magnitude: VoxelFn = (x, y, z, t) =>
 const phase: VoxelFn = (x, y, z, t) =>
   inHead(x, y, z, t) * (inVein(x, y) ? 1 : 0.1 * Math.sin(x + y + z));
 
-/** Write a folder named like a scanner export and return its path. */
-export function writePhantom(parent: string): string {
+/** Write a folder named like a scanner export and return its path. With `rawPhase`
+ *  it has the combined phase instead of the filtered one. */
+export function writePhantom(parent: string, { rawPhase = false } = {}): string {
   const folder = join(parent, "phantom");
   mkdirSync(folder, { recursive: true });
   const write = (name: string, echoes: number, value: VoxelFn) =>
@@ -72,7 +73,8 @@ export function writePhantom(parent: string): string {
   write("CLEAR-SWI", 1, (x, y, z) => magnitude(x, y, z, 0));
   write("R2star", 1, r2star);
   write("Aspire_M", 3, magnitude);
-  write("CLEAR-SWI_filtered_phase", 1, phase);
+  if (rawPhase) write("Aspire_P", 3, (x, y, z, t) => (t + 1) * phase(x, y, z, t));
+  else write("CLEAR-SWI_filtered_phase", 1, phase);
   write("Romeo_VoxelQuality", 1, inHead);
   write("Romeo_Estimator_Mask", 1, inHead);
   return folder;

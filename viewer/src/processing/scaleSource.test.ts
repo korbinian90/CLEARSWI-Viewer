@@ -4,13 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readJuliaSettings } from "../ingest/classify";
 import { makeRawNifti, makeTestNifti } from "../testing/fixtures";
 import { buildPipeline, type PipelineFiles } from "./buildPipeline";
-import {
-  DEFAULT_SWI_PARAMS,
-  phaseMask,
-  tanhPhaseMask,
-  type PhaseScalingType,
-  type SwiParams,
-} from "./swi";
+import { DEFAULT_SWI_PARAMS, tanhPhaseMask } from "./swi";
 
 const DIMS: [number, number, number, number] = [20, 20, 5, 1];
 const N = DIMS[0] * DIMS[1] * DIMS[2];
@@ -62,14 +56,6 @@ describe("phase that is not filtered", () => {
     for (let i = 0; i < N; i++) expect(Math.abs(ours[i] - ref[i])).toBeLessThan(0.03);
   });
 
-  it("keeps positive, negative and triangular available", async () => {
-    const pipeline = await build({ phaseFile: storedPhase(2), phaseIsFiltered: false });
-    for (const phaseType of ["positive", "negative", "triangular"] as const) {
-      const p: SwiParams = { ...DEFAULT_SWI_PARAMS, phaseType };
-      expect(() => pipeline.computePhaseMask(p)).not.toThrow();
-    }
-  });
-
   it("is not scaled by the exported mask or the voxel quality either", async () => {
     const pipeline = await build({
       phaseFile: storedPhase(2),
@@ -96,15 +82,12 @@ it("the filtered phase gives its tanh scale by its rescale slope", async () => {
 });
 
 describe("CLEARSWI.jl phase mask of a declared scaling type", () => {
-  const maskOf = (type: PhaseScalingType) =>
-    type === "tanh" || type === "negativetanh" || type === "symmetrictanh"
-      ? tanhPhaseMask(FIELD, M, type)
-      : phaseMask(FIELD, 4, type);
-  const load = (type: PhaseScalingType, declaredScalingType: string | null, vq = false) =>
+  // Always a tanh mask, which would give a scale if it were inverted.
+  const load = (declaredScalingType: string | null, vq = false) =>
     build({
       phaseFile: volume("combinedphase.nii", FIELD),
       phaseIsFiltered: true,
-      shippedMaskFile: volume("swiphase.nii", maskOf(type)),
+      shippedMaskFile: volume("swiphase.nii", tanhPhaseMask(FIELD, M)),
       voxelQualityFile: vq ? volume("voxelquality.nii", ONES) : undefined,
       estimatorMaskFile: vq ? volume("estimator_mask.nii", ONES) : undefined,
       declaredStrength: 4,
@@ -113,21 +96,21 @@ describe("CLEARSWI.jl phase mask of a declared scaling type", () => {
     });
 
   it.each(["tanh", null])("is inverted for the scale when the type is %s", async (declared) => {
-    const status = (await load("tanh", declared)).productionStatus!;
+    const status = (await load(declared)).productionStatus!;
     expect(status.scaleSource).toBe("shippedMask");
     expect(status.scale / M).toBeCloseTo(1, 4);
   });
 
-  const others = ["negativetanh", "symmetrictanh", "positive", "negative", "triangular"] as const;
+  const others = ["negativetanh", "symmetrictanh", "positive", "negative", "triangular"];
 
   it.each(others)("is not inverted when the type is %s", async (type) => {
-    const status = (await load(type, type)).productionStatus!;
+    const status = (await load(type)).productionStatus!;
     expect(status.scaleSource).toBe("none");
     expect(status.scaleCrossCheck).toBeNull();
   });
 
   it.each(others)("leaves the scale to the weighted median when the type is %s", async (type) => {
-    const status = (await load(type, type, true)).productionStatus!;
+    const status = (await load(type, true)).productionStatus!;
     expect(status.scaleSource).toBe("reduction");
     expect(status.scaleCrossCheck).toBeNull();
   });

@@ -159,13 +159,15 @@ export async function buildPipeline(
   // the check against the intercept (2 and -4096), so nothing is derived from it:
   // not from its header, not by inverting the shipped mask against it, and not by
   // the weighted median, which is calibrated on the filtered phase.
+  const { phaseIsFiltered } = input;
+  const maskIsTanh = input.declaredScalingType === null || input.declaredScalingType === "tanh";
   const [vq, estMask, dispMask, relaxW, shippedMaskVol, wPre, wVq, wKeep] =
     await Promise.all([
-      parseOptional(input.voxelQualityFile),
+      parseOptional(phaseIsFiltered ? input.voxelQualityFile : undefined),
       parseOptional(input.estimatorMaskFile),
       parseOptional(input.displayMaskFile),
       parseOptional(input.relaxWeightFile),
-      parseOptional(input.shippedMaskFile),
+      parseOptional(phaseIsFiltered && maskIsTanh ? input.shippedMaskFile : undefined),
       parseOptional(input.phaseTrustWeightFile),
       parseOptional(input.weightVqFile),
       parseOptional(input.weightKeepDarkFile),
@@ -174,12 +176,9 @@ export async function buildPipeline(
   const fit = (v: NiftiVolume | null): Float32Array | undefined =>
     v && v.data.length >= nxyz ? v.data.subarray(0, nxyz) : undefined;
 
-  const { phaseIsFiltered } = input;
-  const maskIsTanh = input.declaredScalingType === null || input.declaredScalingType === "tanh";
-
   const production: ProductionVolumes = {
     field: phase.data.subarray(0, nxyz),
-    voxelQuality: phaseIsFiltered ? fit(vq) : undefined,
+    voxelQuality: fit(vq),
     estimatorMask: fit(estMask),
     // Julia has no separate display mask; the estimator mask stands in for
     // both roles there.
@@ -189,7 +188,7 @@ export async function buildPipeline(
     phaseTrustWeight: fit(wPre),
     weightVq: fit(wVq),
     weightKeepDark: fit(wKeep),
-    shippedMask: phaseIsFiltered && maskIsTanh ? fit(shippedMaskVol) : undefined,
+    shippedMask: fit(shippedMaskVol),
     // The clustering gate's kernel is specified in millimetres, so it needs
     // the grid as well as the voxels.
     dims: [mag.dims[0], mag.dims[1], mag.dims[2]],
