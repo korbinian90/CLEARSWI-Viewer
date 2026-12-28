@@ -946,6 +946,9 @@ export function relaxationFromImageType(tokens?: string[]): number | null {
   return null;
 }
 
+/** What CLEAR-SWI.jl and its command line write, in order of preference. */
+const JULIA_SETTINGS_FILES = ["settings_swi.txt", "settings_clearswi.txt"];
+
 /**
  * Read the phase scaling strength and type out of a CLEAR-SWI.jl
  * `settings_swi.txt`, or out of the command line's `settings_clearswi.txt` with
@@ -965,7 +968,7 @@ export async function readJuliaSettings(
   files: File[],
 ): Promise<{ strength: number | null; scalingType: string | null }> {
   const named = (name: string) => files.find((x) => normalize(x.name) === name);
-  const f = named("settings_swi.txt") ?? named("settings_clearswi.txt");
+  const f = JULIA_SETTINGS_FILES.map(named).find(Boolean);
   const text = (await f?.text().catch(() => "")) ?? "";
   const strength = Number(
     /phase[-_]scaling[-_]strength\s*[:=]\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)/i.exec(
@@ -980,8 +983,8 @@ export async function readJuliaSettings(
 }
 
 /**
- * True when the selection looks like a CLEAR-SWI.jl `writesteps` folder. The
- * `settings_swi.txt` that `saveconfiguration` writes is decisive; otherwise two
+ * True when the selection looks like a CLEAR-SWI.jl `writesteps` folder. A
+ * settings file that `saveconfiguration` writes is decisive; otherwise two
  * or more Julia-only stems are required so a single oddly-named ICE file cannot
  * flip a whole folder.
  */
@@ -989,7 +992,7 @@ export function detectJuliaWritesteps(
   files: File[],
   echoCounts?: Map<string, number>,
 ): boolean {
-  if (files.some((f) => normalize(f.name) === "settings_swi.txt")) return true;
+  if (files.some((f) => JULIA_SETTINGS_FILES.includes(normalize(f.name)))) return true;
   // CLEAR-SWI.jl writes its `combined_mag` 3D, so a 4D one rules the folder out.
   if (files.some((f) => isNifti(f.name) && isEchoCombinedStem(f.name) && (echoCounts?.get(f.name) ?? 1) > 1)) {
     return false;

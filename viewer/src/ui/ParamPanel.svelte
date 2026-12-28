@@ -21,6 +21,7 @@
     sensitivityAvailable = false,
     production = null,
     iceUnits = true,
+    sourceScalingType = null,
     canSave = false,
     onSave,
     params = $bindable(),
@@ -50,6 +51,8 @@
     production?: ProductionStatus | null;
     /** True for scanner (ICE) outputs: the strength is also shown in ICE units. */
     iceUnits?: boolean;
+    /** The recon's own scaling type, null when it is not recorded. */
+    sourceScalingType?: string | null;
     /** True when loading a folder replaced an unavailable scaling type, until
      *  the user picks one. */
     scalingTypeReset?: boolean;
@@ -247,7 +250,7 @@
     <p class="inputs">
       mag: <code>{magLabel}</code> ({nt} echo{nt === 1 ? "" : "es"}) · phase:
       <code>{phaseLabel}</code>
-      {#if phaseIsFiltered}<span class="ok" title="Pre-tanh high-pass-filtered phase: the tanh mask reproduces the recon's phase mask.">✓ filtered</span>
+      {#if phaseIsFiltered}<span class="ok" title="High-pass-filtered phase, from which the recon computed its phase mask.">✓ filtered</span>
       {:else}<span class="warn" title="Raw combined phase (not high-pass filtered): the tanh mask is an approximation, not the recon's mask. Export the filtered phase for a faithful mask.">⚠ raw phase</span>{/if}
     </p>
 
@@ -485,7 +488,14 @@
         view the phase mask itself
       </label>
 
-      {#if !exactScale}
+      {#if sourceScalingType && sourceScalingType !== params.phaseType}
+        <p class="subhint">
+          The recon used the scaling type {sourceScalingType}, so the mask shown here
+          differs from the shipped one.
+        </p>
+      {/if}
+
+      {#if !exactScale && (sourceScalingType ?? "tanh") === "tanh"}
         <p class="subhint">
           The tanh scale is estimated from the magnitude here, not read from the
           recon. Export the voxelquality and the estimator mask

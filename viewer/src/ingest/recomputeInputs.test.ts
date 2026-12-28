@@ -118,12 +118,16 @@ describe("a per-echo combined_mag outside a CLEARSWI.jl folder", () => {
     expect(inputs.available).toBe(true);
   });
 
-  it("keeps its role even beside settings_swi.txt", async () => {
-    const files = [mag4d, phase];
-    const echoCounts = await readEchoCounts(files);
-    const res = classify(files, undefined, [...files, named("settings_swi.txt")], echoCounts);
-    expect(res[0].kind?.recomputeInput).toBe("magnitude");
-  });
+  for (const settings of ["settings_swi.txt", "settings_clearswi.txt"]) {
+    it(`keeps its role even beside ${settings}`, async () => {
+      const files = [mag4d, phase];
+      const echoCounts = await readEchoCounts(files);
+      const selection = [...files, named(settings)];
+      expect(detectJuliaWritesteps(selection, echoCounts)).toBe(true);
+      const res = classify(files, undefined, selection, echoCounts);
+      expect(res[0].kind?.recomputeInput).toBe("magnitude");
+    });
+  }
 });
 
 describe("a NIfTI-2 per-echo combined_mag", () => {

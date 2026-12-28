@@ -717,6 +717,7 @@
               sensitivityAvailable={workerHasField}
               production={workerProduction}
               iceUnits={!juliaFolder}
+              sourceScalingType={declaredScalingType}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params

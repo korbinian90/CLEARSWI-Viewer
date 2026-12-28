@@ -30,7 +30,9 @@ All notable changes to this project are documented in this file. The format foll
 - The phase scale is no longer recovered from a CLEARSWI.jl phase mask written with a scaling type
   other than tanh, which gave a wrong scale. The recomputed SWI changes for such folders.
 - The strength and scaling type are also read from `settings_clearswi.txt`, which the CLEARSWI.jl
-  command line wrote before 1.8.
+  command line wrote before 1.8 and which now also marks the folder as CLEARSWI.jl output.
+- The recompute panel says when the reconstruction used another scaling type than the selected one,
+  instead of promising the shipped mask.
 
 ## [0.8.0] - 2026-12-07
 
