@@ -27,8 +27,8 @@ All notable changes to this project are documented in this file. The format foll
 - Recomputing works after leaving a DICOM folder that is still converting; it used to wait forever.
 - Picking a new folder clears the image, and an output that cannot be read shows a message instead of
   the previous image and crosshair position.
-- While another output loads for longer than a moment, a message covers the previous image, which used
-  to stay visible under the new name.
+- The previous image and crosshair position are hidden while another output loads; they used to stay
+  visible under the new name.
 - Live recomputation from NIfTI-2 inputs keeps their voxel size and orientation; the recomputed
   volumes used to come out with zero spacing and a zero affine.
 - The scaling types positive, negative and triangular are disabled, with a note, when the phase

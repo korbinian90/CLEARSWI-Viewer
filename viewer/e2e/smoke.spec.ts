@@ -193,12 +193,17 @@ test("switching back during a load keeps the first volume", async ({ page }, inf
 test("a slow load does not show the previous image under the new name", async ({ page }, info) => {
   await openPhantom(page, info.outputDir);
   await showR2star(page);
+  await clickAt(page, 0.4, 0.3);
+  await expect(stat(page, "value")).toHaveCount(1);
   await holdLoads(page);
   await page.getByRole("button", { name: "T2* map" }).click();
-  await expect(page.locator(".overlay-msg")).toBeVisible();
   await expect(page.locator(".overlay-msg")).toHaveText(/loading gre_T2star/);
+  expect(await colourAt(page, 0.45, 0.2)).toEqual([10, 10, 10]);
+  await clickAt(page, 0.6, 0.7);
+  await expect(stat(page, "voxel")).toHaveCount(0);
   await releaseLoads(page);
   await expect(page.locator(".overlay-msg")).toHaveCount(0);
+  await expect(stat(page, "value")).toHaveText(T2STAR_MS.toFixed(3));
 });
 
 test("recomputes after leaving a folder that is still converting", async ({ page }, info) => {

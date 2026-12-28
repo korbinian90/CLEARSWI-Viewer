@@ -66,7 +66,7 @@
     /** All colormap names, and the ones that are label tables: NiiVue draws no
      *  continuous colorbar for those. */
     onColormaps?: (names: string[], labelNames: string[]) => void;
-    /** Null when the volume could not be loaded. */
+    /** Null while another volume loads, and when it could not be loaded. */
     onLocation?: (loc: PickedLocation | null) => void;
     /** Reports the displayed window (cal_min/cal_max) after each load or
      *  re-window, so the caller can caption the colorbar with real numbers. */
@@ -253,7 +253,7 @@
         // During a load the caller already shows the next volume's name and unit.
         value: loadedVolume ? (d.values?.[0]?.value ?? null) : null,
       };
-      onLocation?.(reported);
+      if (!loadingOther) onLocation?.(reported);
     };
 
     // A contrast / windowing drag (right mouse button) on volume 0.
@@ -322,13 +322,14 @@
     // or the other one would replace it.
     loadedVolume = null;
     loadFailed = false;
-    if (reported) {
-      reported = { ...reported, value: null };
-      untrack(() => onLocation?.(reported!));
-    }
     const reloaded = volume;
     const name = volumeName;
-    loadingOther = name !== loadedName;
+    const other = name !== loadedName;
+    loadingOther = other;
+    if (reported) {
+      reported = { ...reported, value: null };
+      untrack(() => onLocation?.(other ? null : reported));
+    }
     const seq = ++loadSeq;
     nv
       // NaN bounds ask for the image's own window rather than a CT preset's.
@@ -436,7 +437,7 @@
   {:else if loadFailed}
     <div class="overlay-msg">this volume could not be loaded</div>
   {:else if loadingOther}
-    <div class="overlay-msg cover">loading {volumeName}…</div>
+    <div class="overlay-msg cover"><span>loading {volumeName}…</span></div>
   {/if}
 </div>
 
@@ -484,13 +485,17 @@
     color: #555;
     pointer-events: none;
   }
-  /* Hides the previous image. Delayed, so quick switches do not flash. */
+  /* Hides the previous image and keeps clicks from it. */
   .cover {
     background: #0a0a0a;
     color: #aaa;
-    animation: cover 0s 0.25s both;
+    pointer-events: auto;
   }
-  @keyframes cover {
+  /* Delayed, so that quick switches show no text. */
+  .cover span {
+    animation: appear 0s 0.25s both;
+  }
+  @keyframes appear {
     from {
       visibility: hidden;
     }
