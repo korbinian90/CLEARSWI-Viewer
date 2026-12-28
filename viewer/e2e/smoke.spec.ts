@@ -190,6 +190,17 @@ test("switching back during a load keeps the first volume", async ({ page }, inf
   await expect(stat(page, "value")).toHaveText(R2STAR.left.posterior.toFixed(3));
 });
 
+test("a slow load does not show the previous image under the new name", async ({ page }, info) => {
+  await openPhantom(page, info.outputDir);
+  await showR2star(page);
+  await holdLoads(page);
+  await page.getByRole("button", { name: "T2* map" }).click();
+  await expect(page.locator(".overlay-msg")).toBeVisible();
+  await expect(page.locator(".overlay-msg")).toHaveText(/loading gre_T2star/);
+  await releaseLoads(page);
+  await expect(page.locator(".overlay-msg")).toHaveCount(0);
+});
+
 test("recomputes after leaving a folder that is still converting", async ({ page }, info) => {
   await page.goto(PAGE);
   const picker = page.locator("input[type=file]");
@@ -206,9 +217,12 @@ test("a volume that cannot be read leaves no other image on screen", async ({ pa
   await page.locator("input[type=file]").setInputFiles(writeCorruptPhantom(info.outputDir));
   await toolbarSelect(page, "View").selectOption("axial");
   await expect.poll(() => colourAt(page, 0.45, 0.2)).not.toEqual([15, 15, 15]);
+  await clickAt(page, 0.4, 0.3);
+  await expect(stat(page, "value")).toHaveCount(1);
   await page.getByText("Quantitative").click();
   await page.getByRole("button", { name: "R2* map" }).click();
   await expect(page.locator(".overlay-msg")).toHaveText("this volume could not be loaded");
+  await expect(stat(page, "value")).toHaveCount(0);
   // The SWI shown before is gone: background where the head was.
   await expect.poll(() => colourAt(page, 0.45, 0.2)).toEqual([15, 15, 15]);
   await page.getByRole("button", { name: "T2* map" }).click();
@@ -218,3 +232,18 @@ test("a volume that cannot be read leaves no other image on screen", async ({ pa
     await expect(stat(page, "value")).toHaveText(T2STAR_MS.toFixed(3), { timeout: 1_000 });
   }).toPass({ timeout: 30_000 });
 });
+
+/** Keeps the volumes from loading, which NiiVue does in workers, until `releaseLoads`. */
+async function holdLoads(page: Page) {
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    const held = new Promise<void>((done) => ((window as any).releaseLoads = done));
+    Worker.prototype.postMessage = function (...args: any[]) {
+      void held.then(() => post.apply(this, args as Parameters<typeof post>));
+    };
+  });
+}
+
+async function releaseLoads(page: Page) {
+  await page.evaluate(() => (window as any).releaseLoads());
+}

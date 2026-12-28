@@ -66,7 +66,8 @@
     /** All colormap names, and the ones that are label tables: NiiVue draws no
      *  continuous colorbar for those. */
     onColormaps?: (names: string[], labelNames: string[]) => void;
-    onLocation?: (loc: PickedLocation) => void;
+    /** Null when the volume could not be loaded. */
+    onLocation?: (loc: PickedLocation | null) => void;
     /** Reports the displayed window (cal_min/cal_max) after each load or
      *  re-window, so the caller can caption the colorbar with real numbers. */
     onRange?: (lo: number, hi: number) => void;
@@ -80,6 +81,8 @@
   /** Name of the volume on screen, also while the next one loads. */
   let loadedName = "";
   let loadFailed = $state(false);
+  /** Another output is loading: the one still drawn does not match the name shown. */
+  let loadingOther = $state(false);
   let loadSeq = 0;
   // Bumped to force a reload of the same File (window reset on a loaded output).
   let reloadTick = $state(0);
@@ -292,9 +295,10 @@
   function clearVolumes() {
     loadedVolume = null;
     loadedName = "";
-    if (!nv || nv.volumes.length === 0) return;
-    nv.removeAllVolumes().catch((err: unknown) =>
-      console.error("removeAllVolumes failed:", err),
+    loadingOther = false;
+    // Unlike removeAllVolumes(), an empty load also drops one still in flight.
+    nv?.loadVolumes([]).catch((err: unknown) =>
+      console.error("clearing the volumes failed:", err),
     );
   }
 
@@ -324,18 +328,15 @@
     }
     const reloaded = volume;
     const name = volumeName;
+    loadingOther = name !== loadedName;
     const seq = ++loadSeq;
     nv
       // NaN bounds ask for the image's own window rather than a CT preset's.
       .loadVolumes([{ url: volume, name, colormap, calMin: NaN, calMax: NaN }])
       .then(() => {
-        // NiiVue drops a load that a newer one overtook, but not one whose
-        // folder was closed.
-        if (seq !== loadSeq) {
-          if (!volume) clearVolumes();
-          return;
-        }
+        if (seq !== loadSeq) return; // NiiVue dropped it for a newer load
         loadedVolume = reloaded;
+        loadingOther = false;
         loadedName = name;
         const kept = userWindows.get(name);
         if (kept) applyWindow(kept[0], kept[1]);
@@ -349,6 +350,7 @@
         if (seq !== loadSeq) return;
         clearVolumes();
         loadFailed = true;
+        onLocation?.(null);
       });
   });
 
@@ -433,6 +435,8 @@
     <div class="overlay-msg">no volume selected</div>
   {:else if loadFailed}
     <div class="overlay-msg">this volume could not be loaded</div>
+  {:else if loadingOther}
+    <div class="overlay-msg cover">loading {volumeName}…</div>
   {/if}
 </div>
 
@@ -479,5 +483,19 @@
     justify-content: center;
     color: #555;
     pointer-events: none;
+  }
+  /* Hides the previous image. Delayed, so quick switches do not flash. */
+  .cover {
+    background: #0a0a0a;
+    color: #aaa;
+    animation: cover 0s 0.25s both;
+  }
+  @keyframes cover {
+    from {
+      visibility: hidden;
+    }
+    to {
+      visibility: visible;
+    }
   }
 </style>
