@@ -27,12 +27,13 @@ async function openPhantom(page: Page, dir: string) {
   await expect(shownName(page)).toHaveText("gre_CLEAR-SWI");
 }
 
-/** Show the R2* map alone in the axial view. */
+/** Show the R2* map alone in the axial view and wait until it is drawn. */
 async function showR2star(page: Page) {
   await page.getByText("Quantitative").click();
   await page.getByRole("button", { name: "R2* map" }).click();
   await toolbarSelect(page, "View").selectOption("axial");
   await expect(caption(page)).toHaveText(FULL_RANGE);
+  await expect.poll(() => colourAt(page, 0.45, 0.2)).toEqual([253, 231, 37]);
 }
 
 /** A point of the canvas, given as fractions of its size, in page pixels. */
@@ -221,7 +222,7 @@ test("a volume that cannot be read leaves no other image on screen", async ({ pa
   await page.goto(PAGE);
   await page.locator("input[type=file]").setInputFiles(writeCorruptPhantom(info.outputDir));
   await toolbarSelect(page, "View").selectOption("axial");
-  await expect.poll(() => colourAt(page, 0.45, 0.2)).not.toEqual([15, 15, 15]);
+  await expect.poll(async () => (await colourAt(page, 0.45, 0.2))[0]).toBeGreaterThan(100);
   await clickAt(page, 0.4, 0.3);
   await expect(stat(page, "value")).toHaveCount(1);
   await page.getByText("Quantitative").click();
