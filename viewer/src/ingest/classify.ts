@@ -946,38 +946,45 @@ export function relaxationFromImageType(tokens?: string[]): number | null {
   return null;
 }
 
+/** What CLEAR-SWI.jl and its command line write, in order of preference. */
+const JULIA_SETTINGS_FILES = ["settings_swi.txt", "settings_clearswi.txt"];
+
 /**
- * Read the phase scaling strength out of a CLEAR-SWI.jl `settings_swi.txt`.
+ * Read the phase scaling strength and type out of a CLEAR-SWI.jl
+ * `settings_swi.txt`, or out of the command line's `settings_clearswi.txt` with
+ * dashed keys, which is all it wrote before 1.8. Null for what is not recorded.
  *
  * The strength is the one input to the phase mask that is not carried by the
  * voxels, and defaulting it rescales the tanh (a protocol's strength can be far
- * from ICE's own default of 40, which changes the contrast severalfold). On the
- * Julia side `saveconfiguration` writes it out, so it can simply be read.
+ * from ICE's own default of 40, which changes the contrast severalfold).
  *
  * Two layouts are in the wild - `saveconfiguration`'s `key: value` and the
  * parity harness's annotated `key = 1.5   (ICE scaling strength = 15)` - so both separators
- * are accepted and the first number after them is taken. The value returned is
+ * are accepted and the first number after them is taken. The strength returned is
  * in JULIA units (ICE's over ten); the annotation, when present, is ignored
  * rather than trusted, since only the leading number is the setting itself.
  */
-export async function readJuliaStrength(files: File[]): Promise<number | null> {
-  const f = files.find((x) => normalize(x.name) === "settings_swi.txt");
-  if (!f) return null;
-  let text: string;
-  try {
-    text = await f.text();
-  } catch {
-    return null;
-  }
-  const m = /phase_scaling_strength\s*[:=]\s*(-?\d+(?:\.\d+)?)/i.exec(text);
-  if (!m) return null;
-  const v = Number(m[1]);
-  return Number.isFinite(v) && v > 0 ? v : null;
+export async function readJuliaSettings(
+  files: File[],
+): Promise<{ strength: number | null; scalingType: string | null }> {
+  const named = (name: string) => files.find((x) => normalize(x.name) === name);
+  const f = JULIA_SETTINGS_FILES.map(named).find(Boolean);
+  const text = (await f?.text().catch(() => "")) ?? "";
+  const strength = Number(
+    /phase[-_]scaling[-_]strength\s*[:=]\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)/i.exec(
+      text,
+    )?.[1],
+  );
+  const type = /phase[-_]scaling[-_]type\s*[:=]\s*:?(\w+)/i.exec(text)?.[1];
+  return {
+    strength: Number.isFinite(strength) && strength > 0 ? strength : null,
+    scalingType: type?.toLowerCase() ?? null,
+  };
 }
 
 /**
- * True when the selection looks like a CLEAR-SWI.jl `writesteps` folder. The
- * `settings_swi.txt` that `saveconfiguration` writes is decisive; otherwise two
+ * True when the selection looks like a CLEAR-SWI.jl `writesteps` folder. A
+ * settings file that `saveconfiguration` writes is decisive; otherwise two
  * or more Julia-only stems are required so a single oddly-named ICE file cannot
  * flip a whole folder.
  */
@@ -985,7 +992,7 @@ export function detectJuliaWritesteps(
   files: File[],
   echoCounts?: Map<string, number>,
 ): boolean {
-  if (files.some((f) => normalize(f.name) === "settings_swi.txt")) return true;
+  if (files.some((f) => JULIA_SETTINGS_FILES.includes(normalize(f.name)))) return true;
   // CLEAR-SWI.jl writes its `combined_mag` 3D, so a 4D one rules the folder out.
   if (files.some((f) => isNifti(f.name) && isEchoCombinedStem(f.name) && (echoCounts?.get(f.name) ?? 1) > 1)) {
     return false;

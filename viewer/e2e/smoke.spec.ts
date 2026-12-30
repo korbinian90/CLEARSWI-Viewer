@@ -136,6 +136,21 @@ test("the colorbar caption follows the window and the colormap", async ({ page }
   await expect(caption(page)).toHaveText(FULL_RANGE);
 });
 
+test("a raw phase keeps all scaling types available", async ({ page }, info) => {
+  await page.goto(PAGE);
+  await page
+    .locator("input[type=file]")
+    .setInputFiles(writePhantom(info.outputDir, { rawPhase: true }));
+  await page.getByRole("button", { name: /Recompute SWI/ }).click();
+  await expect(shownName(page)).toHaveText("recomputed CLEAR-SWI");
+  await expect(page.locator(".param-panel .warn")).toHaveText(/raw phase/);
+  const type = page.getByLabel("Scaling type");
+  await expect(type.locator("option:disabled")).toHaveCount(0);
+  await type.selectOption("positive");
+  await expect(type).toHaveValue("positive");
+  await expect(page.getByText("The mask is an approximation")).toBeVisible();
+});
+
 test("recomputes the SWI with dark veins", async ({ page }, info) => {
   await openPhantom(page, info.outputDir);
   await page.getByRole("button", { name: /Recompute SWI/ }).click();

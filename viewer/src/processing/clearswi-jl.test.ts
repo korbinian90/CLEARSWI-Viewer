@@ -13,7 +13,7 @@ import {
   classify,
   detectJuliaWritesteps,
   readEchoCounts,
-  readJuliaStrength,
+  readJuliaSettings,
 } from "../ingest/classify";
 import { parseNifti, type NiftiVolume } from "../ingest/nifti";
 import { selectRecomputeInputs, type RecomputeInputs } from "../ingest/recomputeInputs";
@@ -51,10 +51,12 @@ async function load(selection: File[]): Promise<{
   const echoCounts = await readEchoCounts(nifti);
   const inputs = selectRecomputeInputs(classify(nifti, undefined, selection, echoCounts));
   const julia = detectJuliaWritesteps(selection, echoCounts);
+  const settings = await readJuliaSettings(selection);
   const { pipeline } = await buildPipeline({
     magFile: inputs.mag!.file,
     altMagFiles: inputs.magCandidates.slice(1).map((o) => o.file),
     phaseFile: inputs.phase!.file,
+    phaseIsFiltered: inputs.phaseIsFiltered,
     sensitivityFieldFile: inputs.sensitivityField?.file,
     echoCombinedFile: inputs.echoCombined?.file,
     correctedMagFile: inputs.correctedMag?.file,
@@ -62,7 +64,8 @@ async function load(selection: File[]): Promise<{
     estimatorMaskFile: inputs.estimatorMask?.file,
     displayMaskFile: inputs.displayMask?.file,
     shippedMaskFile: inputs.shippedMask?.file,
-    declaredStrength: julia ? await readJuliaStrength(selection) : null,
+    declaredStrength: julia ? settings.strength : null,
+    declaredScalingType: settings.scalingType,
     convention: julia ? "julia" : "ice",
   });
   // The app opens the slider on the strength the run declared.
@@ -138,7 +141,7 @@ describe("CLEARSWI.jl v1.8.0 output folder (synthetic phantom)", () => {
 
   it("detects the CLEARSWI.jl convention and its strength", async () => {
     expect(detectJuliaWritesteps(LOADED)).toBe(true);
-    expect(await readJuliaStrength(LOADED)).toBe(4);
+    expect(await readJuliaSettings(LOADED)).toEqual({ strength: 4, scalingType: "tanh" });
     // The library writes no settings_swi.txt; the viewer_dir stems still tell.
     expect(detectJuliaWritesteps(LOADED.filter((f) => !isText(f)))).toBe(true);
   });

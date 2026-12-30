@@ -16,6 +16,9 @@ import {
 export interface PipelineFiles {
   magFile: File;
   phaseFile: File;
+  /** False for a raw combined phase, whose voxels and header say nothing about
+   *  the recon's tanh scale. */
+  phaseIsFiltered: boolean;
   /** The recon's own sensitivity field, when it exports one. Preferred over the
    *  pair below, which only recovers the same field while both of its inputs
    *  descend from the same magnitude (not true under PNAC). */
@@ -44,6 +47,8 @@ export interface PipelineFiles {
   weightKeepDarkFile?: File;
   /** Scaling strength read out of band (Julia `settings_swi.txt`). */
   declaredStrength?: number | null;
+  /** Scaling type from the same file; null when unknown, taken as tanh. */
+  declaredScalingType: string | null;
   /** The relaxation mode of the source run (the `RELAX_<n>` tag). */
   sourceRelaxation?: number | null;
   convention?: StrengthConvention;
@@ -150,16 +155,19 @@ export async function buildPipeline(
   // The production set. The phase file IS the pre-tanh field when it is the
   // filtered-phase export, so its own slope carries the tanh scale - hence
   // `scaleFromRescale` on the same volume rather than a separate load. A
-  // fallback phase (raw `_Aspire_P`) has an unrelated slope, and the check
-  // against the intercept is what rejects it: `RescaleSlope * 2048 ==
-  // -RescaleIntercept` only holds on the filtered-phase series.
+  // fallback phase (raw `_Aspire_P`) has an unrelated slope that can still pass
+  // the check against the intercept (2 and -4096), so nothing is derived from it:
+  // not from its header, not by inverting the shipped mask against it, and not by
+  // the weighted median, which is calibrated on the filtered phase.
+  const { phaseIsFiltered } = input;
+  const maskIsTanh = input.declaredScalingType === null || input.declaredScalingType === "tanh";
   const [vq, estMask, dispMask, relaxW, shippedMaskVol, wPre, wVq, wKeep] =
     await Promise.all([
-      parseOptional(input.voxelQualityFile),
+      parseOptional(phaseIsFiltered ? input.voxelQualityFile : undefined),
       parseOptional(input.estimatorMaskFile),
       parseOptional(input.displayMaskFile),
       parseOptional(input.relaxWeightFile),
-      parseOptional(input.shippedMaskFile),
+      parseOptional(phaseIsFiltered && maskIsTanh ? input.shippedMaskFile : undefined),
       parseOptional(input.phaseTrustWeightFile),
       parseOptional(input.weightVqFile),
       parseOptional(input.weightKeepDarkFile),
@@ -188,7 +196,7 @@ export async function buildPipeline(
     // Only the ICE export encodes `m` in its rescale; a CLEARSWI.jl header
     // slope is the input's and says nothing about the tanh.
     headerScale:
-      input.convention === "julia"
+      !phaseIsFiltered || input.convention === "julia"
         ? null
         : scaleFromRescale(phase.sclSlope, phase.sclInter),
     declaredStrength: input.declaredStrength ?? null,

@@ -6,7 +6,7 @@
     classify,
     detectJuliaWritesteps,
     readEchoCounts,
-    readJuliaStrength,
+    readJuliaSettings,
     relaxationFromImageType,
     strengthFromImageType,
     OUTPUT_CATALOG,
@@ -32,6 +32,7 @@
     type ProductionStatus,
     type SwiParams,
   } from "./processing/swi";
+  import type { PipelineFiles } from "./processing/buildPipeline";
   import RecomputeWorker from "./processing/recompute.worker?worker&inline";
   import BrainView, {
     type PickedLocation,
@@ -104,6 +105,7 @@
   /** Provenance of the folder, and the settings it declares. */
   let juliaFolder = $state(false);
   let declaredStrength = $state<number | null>(null);
+  let declaredScalingType = $state<string | null>(null);
   /** The relaxation mode of the loaded run, from its `RELAX_<n>` tag. */
   let sourceRelaxation = $state<number | null>(null);
   // View the recomputed result whenever the "Recompute SWI" sidebar panel is the
@@ -396,21 +398,25 @@
           "No NIfTI (.nii / .nii.gz) or DICOM (.dcm) files found in the folder.",
         );
       }
-      outputs = classified;
       // The scaling strength is the one phase-mask input the voxels never carry.
       // CLEAR-SWI.jl writes it into settings_swi.txt, so read it while the raw
       // selection (which still holds non-NIfTI files) is in hand. On the ICE side
       // it is recovered from the header instead (see `resolveProduction`).
-      juliaFolder = detectJuliaWritesteps(files, echoCounts);
       // The scaling strength, from whichever side wrote it down. ICE records it
       // on the filtered-phase series' image type (`STRENGTH_15`), which survives
       // DICOM conversion in dcm2niix's `ImageTypeText` even though the standard
       // ImageType element 4 collapses to NONE. CLEAR-SWI.jl writes it into
       // settings_swi.txt instead, in Julia units.
+      const juliaSettings = await readJuliaSettings(files);
+      if (token !== preloadToken) return; // a new folder was picked
+      juliaFolder = detectJuliaWritesteps(files, echoCounts);
       declaredStrength = juliaFolder
-        ? await readJuliaStrength(files)
+        ? juliaSettings.strength
         : iceDeclaredStrength(classified, dicomMeta);
+      declaredScalingType = juliaSettings.scalingType;
       sourceRelaxation = iceSourceRelaxation(classified, dicomMeta);
+      // After the settings: the recompute starts from what is set by now.
+      outputs = classified;
       selectedKey = defaultSelection();
       // Pre-decompress the smaller outputs in the background for fast switching.
       void preloadDecompressed(classified, token);
@@ -517,6 +523,7 @@
       magFile: magItem.file,
       altMagFiles: inputs.magCandidates.slice(1).map((o) => o.file),
       phaseFile: phaseItem.file,
+      phaseIsFiltered,
       sensitivityFieldFile: inputs.sensitivityField?.file,
       echoCombinedFile: inputs.echoCombined?.file,
       correctedMagFile: inputs.correctedMag?.file,
@@ -529,9 +536,10 @@
       weightKeepDarkFile: inputs.weightKeepDark?.file,
       shippedMaskFile: inputs.shippedMask?.file,
       declaredStrength,
+      declaredScalingType,
       sourceRelaxation,
       convention: juliaFolder ? "julia" : "ice",
-    });
+    } satisfies PipelineFiles & { type: "init" });
   });
 
   // Terminate the worker when the component is destroyed.
@@ -715,6 +723,7 @@
               sensitivityAvailable={workerHasField}
               production={workerProduction}
               iceUnits={!juliaFolder}
+              sourceScalingType={declaredScalingType}
               canSave={recomputed !== null}
               onSave={saveRecomputed}
               bind:params
