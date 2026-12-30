@@ -12,6 +12,9 @@ export const R2STAR = {
   right: { posterior: 40, anterior: 80 },
 };
 
+/** T2* (ms), the same everywhere. */
+export const T2STAR_MS = 12.5;
+
 /** In-plane voxels inside a vein and in the tissue beside it. */
 export const VEIN = { inside: [30, 20], beside: [27, 20] } as const;
 
@@ -71,9 +74,98 @@ export function writePhantom(parent: string): string {
     writeFileSync(join(folder, `gre_${name}.nii`), nifti(echoes, value));
   write("CLEAR-SWI", 1, (x, y, z) => magnitude(x, y, z, 0));
   write("R2star", 1, r2star);
+  write("T2star", 1, () => T2STAR_MS);
   write("Aspire_M", 3, magnitude);
   write("CLEAR-SWI_filtered_phase", 1, phase);
   write("Romeo_VoxelQuality", 1, inHead);
   write("Romeo_Estimator_Mask", 1, inHead);
+  return folder;
+}
+
+/** A single-slice MR DICOM, explicit VR little endian. */
+function dicom(description: string, series: number): Buffer {
+  const size = 16;
+  const u16 = (v: number) => Buffer.from(Uint16Array.of(v).buffer);
+  const element = (group: number, el: number, vr: string, value: string | Buffer) => {
+    const pad = vr === "UI" ? "\0" : " ";
+    const data =
+      typeof value === "string" ? Buffer.from(value.length % 2 ? value + pad : value) : value;
+    const long = vr === "OB" || vr === "OW";
+    const head = Buffer.alloc(long ? 12 : 8);
+    head.writeUInt16LE(group, 0);
+    head.writeUInt16LE(el, 2);
+    head.write(vr, 4, "latin1");
+    if (long) head.writeUInt32LE(data.length, 8);
+    else head.writeUInt16LE(data.length, 6);
+    return Buffer.concat([head, data]);
+  };
+  const mrImage = "1.2.840.10008.5.1.4.1.1.4";
+  const study = "1.2.3.4";
+  const instance = `${study}.${series}.1`;
+  const meta = Buffer.concat([
+    element(0x0002, 0x0001, "OB", Buffer.from([0, 1])),
+    element(0x0002, 0x0002, "UI", mrImage),
+    element(0x0002, 0x0003, "UI", instance),
+    element(0x0002, 0x0010, "UI", "1.2.840.10008.1.2.1"),
+  ]);
+  const metaLength = Buffer.alloc(4);
+  metaLength.writeUInt32LE(meta.length);
+  return Buffer.concat([
+    Buffer.alloc(128),
+    Buffer.from("DICM"),
+    element(0x0002, 0x0000, "UL", metaLength),
+    meta,
+    element(0x0008, 0x0008, "CS", "ORIGINAL\\PRIMARY\\M"),
+    element(0x0008, 0x0016, "UI", mrImage),
+    element(0x0008, 0x0018, "UI", instance),
+    element(0x0008, 0x0060, "CS", "MR"),
+    element(0x0008, 0x0070, "LO", "SIEMENS"),
+    element(0x0008, 0x103e, "LO", description),
+    element(0x0018, 0x0050, "DS", "2"),
+    element(0x0018, 0x0081, "DS", "10"),
+    element(0x0018, 0x1030, "LO", description),
+    element(0x0020, 0x000d, "UI", study),
+    element(0x0020, 0x000e, "UI", `${study}.${series}`),
+    element(0x0020, 0x0011, "IS", String(series)),
+    element(0x0020, 0x0013, "IS", "1"),
+    element(0x0020, 0x0032, "DS", "0\\0\\0"),
+    element(0x0020, 0x0037, "DS", "1\\0\\0\\0\\1\\0"),
+    element(0x0028, 0x0002, "US", u16(1)),
+    element(0x0028, 0x0004, "CS", "MONOCHROME2"),
+    element(0x0028, 0x0010, "US", u16(size)),
+    element(0x0028, 0x0011, "US", u16(size)),
+    element(0x0028, 0x0030, "DS", "2\\2"),
+    element(0x0028, 0x0100, "US", u16(16)),
+    element(0x0028, 0x0101, "US", u16(12)),
+    element(0x0028, 0x0102, "US", u16(11)),
+    element(0x0028, 0x0103, "US", u16(0)),
+    element(
+      0x7fe0,
+      0x0010,
+      "OW",
+      Buffer.from(Uint16Array.from({ length: size * size }, (_, i) => i).buffer),
+    ),
+  ]);
+}
+
+/** Write a DICOM export without recompute inputs. Its first series is shown while
+ *  the others convert in the background. */
+export function writeDicomExport(parent: string, series: number): string {
+  const folder = join(parent, "export");
+  mkdirSync(folder, { recursive: true });
+  for (let i = 1; i <= series; i++) {
+    const description = i === 1 ? "gre_CLEAR-SWI" : `gre_part${i}x`;
+    writeFileSync(
+      join(folder, `EnhancedMRImage_${description}_00001.dcm`),
+      dicom(description, i),
+    );
+  }
+  return folder;
+}
+
+/** The phantom folder with an R2* map that is no NIfTI. */
+export function writeCorruptPhantom(parent: string): string {
+  const folder = writePhantom(join(parent, "corrupt"));
+  writeFileSync(join(folder, "gre_R2star.nii"), "no NIfTI");
   return folder;
 }
