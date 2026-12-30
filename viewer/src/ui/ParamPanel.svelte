@@ -68,7 +68,12 @@
   /** True when the recon's own tanh scale was recoverable, so the mask is the
    *  recon's rather than an estimate from the magnitude. */
   const exactScale = $derived(!!production && production.scaleSource !== "none");
-  const estimatedScale = $derived(!exactScale && isTanhType(params.phaseType));
+  /** True when the recon has a tanh scale that a fuller export would give. */
+  const scaleExportable = $derived(
+    !exactScale &&
+      isTanhType(params.phaseType) &&
+      (sourceScalingType === null || isTanhType(sourceScalingType as PhaseScalingType)),
+  );
   const otherSourceType = $derived(
     sourceScalingType !== null && sourceScalingType !== params.phaseType,
   );
@@ -492,13 +497,15 @@
         view the phase mask itself
       </label>
 
-      {#if estimatedScale || otherSourceType}
+      {#if !exactScale || otherSourceType}
         <p class="subhint">
           {#if otherSourceType}The recon used the scaling type {sourceScalingType}, so
             its mask differs from the one shown here.{/if}
-          {#if estimatedScale}The tanh scale is estimated here, not read from the recon.
-            Export the filtered phase with the voxelquality and the estimator mask for the
-            recon's own scale, and the relaxation weight for the relaxation.{/if}
+          {#if !exactScale}The mask is an approximation: its scale is estimated here, not
+            read from the recon.{/if}
+          {#if scaleExportable}Export the filtered phase with the voxelquality and the
+            estimator mask for the recon's own scale, and the relaxation weight for the
+            relaxation.{/if}
         </p>
       {/if}
     </fieldset>

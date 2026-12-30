@@ -56,6 +56,16 @@ describe("phase that is not filtered", () => {
     for (let i = 0; i < N; i++) expect(Math.abs(ours[i] - ref[i])).toBeLessThan(0.03);
   });
 
+  it.each(["positive", "negative", "triangular"] as const)("gives a %s mask", async (phaseType) => {
+    const pipeline = await build({ phaseFile: storedPhase(2), phaseIsFiltered: false });
+    const mask = pipeline.computePhaseMask({ ...DEFAULT_SWI_PARAMS, phaseType });
+    expect(mask.every((v) => v >= 0 && v <= 1)).toBe(true);
+    // Only triangular darkens both signs of the phase.
+    const darkens = (sign: number) => mask.some((v, i) => sign * FIELD[i] > M && v < 0.5);
+    expect(darkens(1)).toBe(phaseType !== "negative");
+    expect(darkens(-1)).toBe(phaseType !== "positive");
+  });
+
   it("is not scaled by the exported mask or the voxel quality either", async () => {
     const pipeline = await build({
       phaseFile: storedPhase(2),

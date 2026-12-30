@@ -139,6 +139,7 @@ test("a raw phase keeps all scaling types available", async ({ page }, info) => 
   await expect(type.locator("option:disabled")).toHaveCount(0);
   await type.selectOption("positive");
   await expect(type).toHaveValue("positive");
+  await expect(page.getByText("The mask is an approximation")).toBeVisible();
 });
 
 test("recomputes the SWI with dark veins", async ({ page }, info) => {
